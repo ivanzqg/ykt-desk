@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {BrowserCore, SCHOOL, OFFICIAL, loginUrl, taskUrl, videoUrl, validatePlatform} from '../browser-core.mjs';
+import {BrowserCore, SCHOOL, OFFICIAL, loginUrl, taskUrl, videoUrl, articleUrl, validatePlatform} from '../browser-core.mjs';
 
 const course={id:3203824,sign:'8NpUsaMXAnN'};
 test('platform selection maps login, assignment and video URLs while retaining task identity',()=>{
@@ -17,6 +17,50 @@ test('platform selection maps login, assignment and video URLs while retaining t
   assert.equal(new URL(taskUrl(course,{type:6},'official')).pathname,'/v2/web/studentLog/3203824');
   assert.throws(()=>validatePlatform('__proto__'));
   assert.throws(()=>taskUrl(course,{type:6,url:'https://example.com/exercise'},'official'));
+  const article={leafId:6067668,type:3,chapterId:375676};
+  assert.equal(articleUrl(course,article,'school'),`${SCHOOL}/ai-workspace/lms-graph/3203824/graph/6067668?node_id=375676&fromProIframe=1&isyth=1&is_chapter=1`);
+  const officialArticle=new URL(articleUrl(course,article,'official'));
+  assert.equal(officialArticle.origin,OFFICIAL);assert.equal(officialArticle.pathname,'/ai-workspace/lms-graph/3203824/graph/6067668');
+  assert.equal(officialArticle.searchParams.has('fromProIframe'),false);
+  assert.equal(new URL(taskUrl(course,article,'official')).pathname,'/ai-workspace/lms-graph/3203824/graph/6067668');
+  const legacyArticle={leafId:6067668,type:3,url:`${SCHOOL}/pro/lms/8NpUsaMXAnN/3203824/graph/6067668`};
+  assert.equal(articleUrl(course,legacyArticle,'official'),`${OFFICIAL}/pro/lms/8NpUsaMXAnN/3203824/graph/6067668`);
+  assert.equal(taskUrl(course,legacyArticle,'official'),`${OFFICIAL}/pro/lms/8NpUsaMXAnN/3203824/graph/6067668`);
+  const landingArticle={leafId:6067668,type:3,chapterId:375676,url:`${SCHOOL}/pro/lms/8NpUsaMXAnN/3203824/studycontent`};
+  assert.equal(new URL(articleUrl(course,landingArticle,'official')).pathname,'/ai-workspace/lms-graph/3203824/graph/6067668');
+  assert.equal(new URL(taskUrl(course,{type:6,url:`${SCHOOL}/pro/lms/8NpUsaMXAnN/3203824/studycontent`},'official')).pathname,'/v2/web/studentLog/3203824');
+  assert.throws(()=>articleUrl(course,{type:0,leafId:1}),/图文/);
+});
+test('article navigation opens the page, inspects loading/completion state, and closes the tab',async()=>{
+  const calls=[];
+  const bridge=new BrowserCore();
+  bridge.cdp={connected:true,async call(method,params,sessionId){calls.push([method,params,sessionId]);return {};}};
+  bridge.platform='official';
+  bridge.background=true;
+  let opened;
+  bridge.newPage=async url=>{opened=url;return {targetId:'t-article',sessionId:7};};
+  bridge.waitForPage=async()=>{};
+  await bridge.navigateArticle(course,{type:3,leafId:6067668,chapterId:375676});
+  assert.equal(new URL(opened).origin,OFFICIAL);
+  assert.equal(new URL(opened).pathname,'/ai-workspace/lms-graph/3203824/graph/6067668');
+  let readyState='loading',loadingVisible=true,text='';
+  const loader={getClientRects:()=>loadingVisible?[{width:10,height:10}]:[]};
+  bridge.evaluate=async(_page,expression)=>vm.runInNewContext(expression,{
+    location:{origin:OFFICIAL},
+    getComputedStyle:()=>({visibility:'visible'}),
+    document:{
+      readyState,
+      body:{innerText:text},
+      querySelector:()=>null,
+      querySelectorAll:sel=>sel.includes('loading')?[loader]:[],
+    },
+  });
+  assert.equal((await bridge.articleState()).loaded,false);
+  readyState='complete';loadingVisible=false;text='图文正文';
+  assert.equal((await bridge.articleState()).loaded,true);
+  await bridge.closePlayer();
+  assert.equal(bridge.playerPage,null);
+  assert.ok(calls.some(c=>c[0]==='Target.closeTarget'&&c[1].targetId==='t-article'));
 });
 test('playback lanes inherit the selected platform and its shared data page',async()=>{
   const root=new BrowserCore();root.cdp={connected:true};root.dataPage={sessionId:'official-data'};root.platform='official';

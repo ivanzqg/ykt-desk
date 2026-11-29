@@ -4,7 +4,7 @@ GitHub Actions 的发布产物为 Manifest V3 Chrome 插件 ZIP。插件包含�
 
 ## 安装
 
-1. 从 [GitHub Releases](https://github.com/ivanzqg/ykt-desk/releases) 下载 `YuketangStudyDesk-1.3.0-chrome.zip`。开发构建也可在 [GitHub Actions](https://github.com/ivanzqg/ykt-desk/actions/workflows/chrome-extension.yml) 的成功运行下载 `yuketang-chrome-*` artifact。
+1. 从 [GitHub Releases](https://github.com/ivanzqg/ykt-desk/releases) 下载 `YuketangStudyDesk-1.3.1-chrome.zip`。开发构建也可在 [GitHub Actions](https://github.com/ivanzqg/ykt-desk/actions/workflows/chrome-extension.yml) 的成功运行下载 `yuketang-chrome-*` artifact。
 2. 将插件 ZIP 解压到固定目录。目录中必须直接包含 `manifest.json`，不要选择 artifacts 外层目录。
 3. 使用 Chrome 118 或更高版本，打开 `chrome://extensions`，启用右上角“开发者模式”。
 4. 点击“加载已解压的扩展程序”，选择包含 `manifest.json` 的目录。
@@ -18,8 +18,8 @@ GitHub Actions 的发布产物为 Manifest V3 Chrome 插件 ZIP。插件包含�
 
 1. 在“页面版本”选择“校园版”或“雨课堂版”，点击对应登录按钮，手动登录。校园版使用 `https://tsinghua.yuketang.cn/pro/`，雨课堂版使用 `https://pro.yuketang.cn/v2/web/index`。请在安装插件的同一Chrome配置中登录。
 2. 返回学习台，点击“连接浏览器”。插件创建所选版本的后台数据标签，在同一域名读取课程与待办，不再固定打开校园版。
-3. 选择课程、刷新章节，或按视频、作业、截止时间筛选待办。
-4. 多选未完成且未超时的视频，或点击“多选全部课程视频”（跟随当前学期/全部学期筛选），设置倍速、播放方式、同时播放数量及“视频静音”，点击“加入队列并开始”。后台模式支持1–16个独立视频标签，默认2个；前台模式为1个。其余任务排队，按加入顺序自动补位。
+3. 选择课程、刷新章节，或按视频、图文、作业、截止时间筛选待办。
+4. 多选未完成且未超时的视频或图文，或点击“多选全部视频与图文”（跟随当前学期/全部学期筛选），设置倍速、播放方式、同时进行数量及“视频静音”，点击“加入队列并开始”。后台模式支持1–16个独立任务标签，默认2个；前台模式为1个。其余任务排队，按加入顺序自动补位；图文课程打开页面加载完成后会自动关闭并刷新课程进度。
 5. 播放期间可继续多选并点击“追加”，原并发上限始终生效。一个队列最多200个视频，已有任务不会重复加入；暂停时追加等待继续。队列显示播放、排队与完成数量，也能查看每段的播放位置与服务器覆盖率。
 6. 点击“断开连接”暂停并关闭插件创建的受控标签。学习台可以再次连接。关闭管理页面不会停止正在运行的播放队列。
 
@@ -31,11 +31,13 @@ Chrome 必须保持运行，电脑必须保持唤醒。关闭 Chrome、系统睡
 
 1.3.0新增播放异常与焦点自动恢复：失焦时后台模式自动重发焦点仿真、前台模式自动切回播放页，不支持的倍速自动降级，偶发暂停/超时/卡顿自动重试；仍未恢复或遇到验证提示的任务自动释放并发槽位并移到队尾再试一轮，登录失效时暂停队列等待重新登录。
 
+1.3.1新增图文课程支持（加入队列后自动打开图文页面，加载完成后自动关闭并刷新课程进度），并将插件打开的雨课堂网页统一归入独立的绿色“雨课堂学习台”标签组。
+
 静音同时作用于原视频元素和插件创建的视频标签，避免自动播放或播放器重载时发出声音。修改静音会应用到所有活动视频和后续任务，暂停/继续保留选择，停止后计划仍保存静音值。16路调度已通过单元测试；16段实际媒体解码及完整视频完成尚未压测，CPU、内存和带宽用量会随并发数增加。
 
 ## 权限与播放方式
 
-插件使用 `debugger`、`tabs`、`storage` 权限。Chrome 可能显示“正在调试浏览器”的提示；取消调试或打开受控标签的开发者工具可能断开连接，插件会停止当前队列。调试仅针对插件创建的雨课堂数据和播放标签，手动登录页及其他浏览器标签不受控。
+插件使用 `debugger`、`tabs`、`tabGroups`、`storage` 权限。插件打开的雨课堂标签页（包括登录页、后台数据页、视频/图文学习页和通过学习台打开的任务页）会自动归入独立的绿色“雨课堂学习台”标签组，便于随时一键折叠而不影响管理台与其他网页。Chrome 可能显示“正在调试浏览器”的提示；取消调试或打开受控标签的开发者工具可能断开连接，插件会停止当前队列。调试仅针对插件创建的雨课堂数据和播放标签，手动登录页及其他浏览器标签不受控。
 
 `debugger` 调用 `Runtime`、`Input` 和 `Emulation` 控制原播放器。后台模式使用 `Emulation.setFocusEmulationEnabled`；如果当前 Chrome 不支持此命令，显示错误并关闭该播放标签，可切换前台模式。Chrome 118+ 的活动 debugger 会话可保持 Manifest V3 后台 service worker 运行，因此无需额外 Node 服务或常驻管理页面。
 
@@ -49,7 +51,7 @@ Chrome 必须保持运行，电脑必须保持唤醒。关闭 Chrome、系统睡
 
 - `verify`：`npm ci`、语法检查、单元测试。
 - `package-extension`：`npm ci`、`npm run build:extension`、`npm run test:extension`，然后上传artifact。
-- `release`：推送与 `package.json` 版本一致的标签（例如 `v1.3.0`）时，在前面检查成功后，将ZIP、SHA-256、构建信息和安装说明上传到Release，并公开下载。普通分支构建不会发布Release。
+- `release`：推送与 `package.json` 版本一致的标签（例如 `v1.3.1`）时，在前面检查成功后，将ZIP、SHA-256、构建信息和安装说明上传到Release，并公开下载。普通分支构建不会发布Release。
 
 Actions artifacts保留30天，Release附件长期保留。发布只收集当前版本的4个指定文件，并核对版本、提交、文件长度及SHA-256。Release上的独立安装说明统一使用 `INSTALL.md`；首次发布的v1.2.1由GitHub命名为 `default.md`，内容同安装说明。Release上传全部附件后才从草稿公开，失败时可重跑同一个标签的workflow。旧EXE、课程缓存、浏览器配置和网络捕获不会上传。
 

@@ -30,7 +30,7 @@ function taskState(task) {
 function selectable(task) {
   if(data.courses.find(c=>c.id===task.courseId)?.error)return false;
   if(activeQueue()&&data.queue.items.some(i=>i.id===task.id))return false;
-  return task.type===0 && !task.expired && !['completed','unknown','queued','loading','playing','paused','verifying','waiting_focus','needs_attention'].includes(taskState(task));
+  return (task.type===0||task.type===3) && !task.expired && !['completed','unknown','queued','loading','playing','paused','verifying','waiting_focus','needs_attention'].includes(taskState(task));
 }
 function visibleTasks() {
   const courses = selectedCourse ? data.courses.filter(c=>c.id===selectedCourse) : coursesInView();
@@ -38,6 +38,7 @@ function visibleTasks() {
     const status=taskState(task);
     if (filter==='completed' ? status!=='completed' : status==='completed') return false;
     if (filter==='video' && task.type!==0) return false;
+    if (filter==='article' && task.type!==3) return false;
     if (filter==='assignment' && ![5,6].includes(task.type)) return false;
     return !search || `${task.name} ${task.section || ''} ${task.courseName}`.toLowerCase().includes(search);
   }).sort((a,b)=>(a.expired-b.expired)||((a.deadlineTs||Infinity)-(b.deadlineTs||Infinity))||a.courseId-b.courseId||a.leafId-b.leafId);
@@ -71,7 +72,7 @@ function render() {
   const tasks=courses.flatMap(c=>c.tasks).filter(t=>taskState(t)!=='completed');
   $('statCourses').textContent=courses.length;
   $('statCoursesDetail').textContent=$('termFilter').value==='all'?'全部学期':'当前学期';
-  $('statVideos').textContent=tasks.filter(t=>t.type===0).length;
+  $('statVideos').textContent=tasks.filter(t=>t.type===0||t.type===3).length;
   $('statAssignments').textContent=tasks.filter(t=>[5,6].includes(t.type)).length;
   $('statExpired').textContent=tasks.filter(t=>t.expired).length;
   $('navCount').textContent=tasks.length;
@@ -84,7 +85,7 @@ function render() {
   if(course?.error)$('courseSubtitle').textContent+=` · ${course.error}`;
   if(course?.lmsAvailable===false)$('courseSubtitle').textContent+=' · 此课程未配置线上学习单元';
   const visible=visibleTasks();
-  $('taskRows').innerHTML=visible.map(t=>`<tr><td><input type="checkbox" data-task="${t.id}" aria-label="选择 ${escape(t.name)}" ${selected.has(t.id)?'checked':''} ${!busy&&selectable(t)?'':'disabled'}></td><td><div class="task-title">${escape(t.name==='作业'&&t.section?t.section+' · 作业':t.name)}</div><div class="task-meta"><span class="task-type ${[5,6].includes(t.type)?'assignment':''}">${typeLabels[t.type]||'任务'}</span>${escape(t.courseName)}${t.name==='作业'&&!t.section?' · '+t.leafId:''}</div></td><td class="deadline ${t.expired?'expired':''}">${escape(formatDate(t))}</td><td>${badge(taskState(t),t.expired)}</td><td><button class="open-task" data-open="${t.id}" aria-label="打开 ${escape(t.name)}" title="在雨课堂中打开" ${connected?'':'disabled'}>↗</button></td></tr>`).join('');
+  $('taskRows').innerHTML=visible.map(t=>`<tr><td><input type="checkbox" data-task="${t.id}" aria-label="选择 ${escape(t.name)}" ${selected.has(t.id)?'checked':''} ${!busy&&selectable(t)?'':'disabled'}></td><td><div class="task-title">${escape(t.name==='作业'&&t.section?t.section+' · 作业':t.name)}</div><div class="task-meta"><span class="task-type ${[5,6].includes(t.type)?'assignment':t.type===3?'article':''}">${typeLabels[t.type]||'任务'}</span>${escape(t.courseName)}${t.name==='作业'&&!t.section?' · '+t.leafId:''}</div></td><td class="deadline ${t.expired?'expired':''}">${escape(formatDate(t))}</td><td>${badge(taskState(t),t.expired)}</td><td><button class="open-task" data-open="${t.id}" aria-label="打开 ${escape(t.name)}" title="在雨课堂中打开" ${connected?'':'disabled'}>↗</button></td></tr>`).join('');
   $('emptyState').hidden=visible.length>0;
   const emptyError=course?.error||(data.cacheOnly?data.connection.message:'');
   $('emptyTitle').textContent=emptyError?'课程数据尚未同步':course?.lmsAvailable===false?'此课程未配置线上学习任务':'这里暂时没有待办';
@@ -96,40 +97,44 @@ function render() {
   $('selectAll').indeterminate=selectableTasks.some(t=>selected.has(t.id))&&!$('selectAll').checked;
   $('selectAll').disabled=busy;
   $('selectAllVideos').disabled=busy;
-  $('selectionCount').textContent=selected.size?`已选择 ${selected.size} 个视频`:'未选择';
+  $('selectionCount').textContent=selected.size?`已选择 ${selected.size} 项任务`:'未选择';
   document.querySelectorAll('[data-filter]').forEach(b=>b.classList.toggle('selected',b.dataset.filter===filter));
   const queue=data.queue,active=queue.items.find(i=>i.id===queue.activeId),hasQueue=queue.items.length>0;
-  const playingCount=queue.items.filter(i=>i.status==='playing'&&queue.status!=='paused').length;
+  const activeCount=queue.items.filter(i=>['loading','playing','verifying'].includes(i.status)&&queue.status!=='paused').length;
   const waitingCount=queue.items.filter(i=>i.status==='queued').length;
   const completedCount=queue.items.filter(i=>i.status==='completed').length;
-  $('queueSummary').textContent=hasQueue?`播放 ${playingCount} / 上限 ${queue.concurrency} · 排队 ${waitingCount} · 完成 ${completedCount} / ${queue.items.length}`:'按并发上限播放，其余视频自动排队';
+  $('queueSummary').textContent=hasQueue?`进行 ${activeCount} / 上限 ${queue.concurrency} · 排队 ${waitingCount} · 完成 ${completedCount} / ${queue.items.length}`:'按并发上限进行，其余任务自动排队';
   $('queueBadge').textContent=queueLabels[queue.status]||queue.status;
   $('queueBadge').className=`badge ${['needs_attention','waiting_focus'].includes(queue.status)?'warning':queue.status==='running'?'playing':'neutral'}`;
   $('queueIntro').hidden=!!active||hasQueue;
   $('nowPlaying').hidden=!active;
   if(active){
+    const isArticle=active.type===3;
+    $('playingKind').textContent=isArticle?'当前图文':'当前视频';
     $('playingTitle').textContent=active.name;
     $('playingCourse').textContent=active.courseName;
-    $('playProgress').style.width=`${Math.min(100,active.duration?100*active.position/active.duration:0)}%`;
-    $('playTime').textContent=`${time(active.position)} / ${time(active.duration)}`;
-    $('actualSpeed').textContent=`${active.speed}×`;
-    $('serverCoverage').textContent=active.coverage===null?'等待读取':`${(active.coverage*100).toFixed(1)}%`;
+    $('playProgress').style.width=isArticle?(active.status==='completed'?'100%':'50%'):`${Math.min(100,active.duration?100*active.position/active.duration:0)}%`;
+    $('playTime').textContent=isArticle?'图文页面':`${time(active.position)} / ${time(active.duration)}`;
+    $('actualSpeed').textContent=isArticle?'加载后关闭':`${active.speed}×`;
+    $('coverageLabel').textContent=isArticle?'图文加载状态':'服务器观看覆盖率';
+    $('serverCoverage').textContent=isArticle?(active.status==='completed'?'已加载完成':'正在打开加载'):active.coverage===null?'等待读取':`${(active.coverage*100).toFixed(1)}%`;
   }
   $('queueMessage').textContent=hasQueue?queue.message:'';
-  $('playerPolicy').textContent=queue.mode==='background'?'每个视频在独立后台播放会话中实际播放，异常时会自动恢复或移到队尾再试一轮；登录失效时会暂停等待处理。':queue.requiresForeground===true?'此课程要求播放窗口保持焦点。失焦时会自动切回播放页，异常未恢复时移到队尾再试一轮。':'前台模式按原播放器要求播放，异常时自动重试或移到队尾再试一轮，完成状态以服务器返回为准。';
+  $('playerPolicy').textContent=queue.mode==='background'?'视频在独立后台会话中播放，图文打开页面加载完成后自动关闭；异常时自动恢复或移到队尾再试一轮，登录失效时暂停等待处理。':queue.requiresForeground===true?'此课程要求播放窗口保持焦点。失焦时会自动切回播放页，异常未恢复时移到队尾再试一轮。':'前台模式按原页面要求运行，图文加载完成后自动关闭，视频以服务器完成状态为准。';
   $('queueList').innerHTML=queue.items.map((i,index)=>{
     const live=(queue.activeIds||[queue.activeId]).includes(i.id);
     const showNote=i.message&&(['needs_attention','failed'].includes(i.status)||(i.status==='queued'&&i.requeued>0));
-    return `<li class="${live?'active':''}"><span class="index">${String(index+1).padStart(2,'0')}</span><div>${escape(i.name)}<small>${escape(i.courseName)}</small>${i.duration?`<small>${time(i.position)} / ${time(i.duration)} · ${i.speed}×${i.muted?' · 静音':''}</small><small>服务器覆盖率 ${i.coverage===null?'等待读取':(i.coverage*100).toFixed(1)+'%'}</small>`:''}${showNote?`<small class="task-error">${escape(i.message)}</small>`:''}${live?`<div class="task-actions"><button class="text-button" data-focus="${i.id}">打开</button>${['needs_attention','waiting_focus'].includes(i.status)?`<button class="text-button" data-resume="${i.id}">继续</button>`:''}<button class="text-button" data-skip="${i.id}">跳过</button></div>`:''}</div>${badge(live&&queue.status==='paused'?'paused':i.status,false)}</li>`;
+    const detail=i.type===3?'<small>图文 · 加载完成后自动关闭</small>':i.duration?`<small>${time(i.position)} / ${time(i.duration)} · ${i.speed}×${i.muted?' · 静音':''}</small><small>服务器覆盖率 ${i.coverage===null?'等待读取':(i.coverage*100).toFixed(1)+'%'}</small>`:'';
+    return `<li class="${live?'active':''}"><span class="index">${String(index+1).padStart(2,'0')}</span><div>${escape(i.name)}<small>${escape(i.courseName)}</small>${detail}${showNote?`<small class="task-error">${escape(i.message)}</small>`:''}${live?`<div class="task-actions"><button class="text-button" data-focus="${i.id}">打开</button>${['needs_attention','waiting_focus'].includes(i.status)?`<button class="text-button" data-resume="${i.id}">继续</button>`:''}<button class="text-button" data-skip="${i.id}">跳过</button></div>`:''}</div>${badge(live&&queue.status==='paused'?'paused':i.status,false)}</li>`;
   }).join('');
   $('startQueue').disabled=busy||!connected||data.cacheOnly||!selected.size||data.syncing||queue.status==='stopping';
-  $('startQueue').textContent=selected.size?`${activeQueue()?'＋ 追加':'▶ 加入队列并开始'} ${selected.size} 个视频`:'▶ 多选并加入队列';
+  $('startQueue').textContent=selected.size?`${activeQueue()?'＋ 追加':'▶ 加入队列并开始'} ${selected.size} 项任务`:'▶ 多选并加入队列';
   $('queueControls').hidden=!activeQueue();
   $('pauseQueue').hidden=!['running','waiting_focus'].includes(queue.status);
   $('resumeQueue').hidden=!['paused','needs_attention'].includes(queue.status);
   $('stopQueue').disabled=queue.status==='stopping';
   $('playerLinks').hidden=!active;
-  $('focusPlayer').textContent=queue.status==='waiting_focus'?'返回播放页继续 ↗':'打开播放页面 ↗';
+  $('focusPlayer').textContent=queue.status==='waiting_focus'?'返回播放页继续 ↗':active?.type===3?'打开图文页面 ↗':'打开播放页面 ↗';
   $('skipVideo').disabled=queue.status==='stopping';
   $('playbackMode').disabled=activeQueue();
   $('concurrencySelect').disabled=activeQueue()||$('playbackMode').value==='foreground';
@@ -153,7 +158,7 @@ $('openBrowser').onclick=()=>action(async()=>{const result=await api('/api/brows
 $('connectButton').onclick=()=>action(async()=>{await api('/api/connect',{endpoint:$('endpoint').value});await api('/api/sync');toast('课程与待办已同步');});
 $('syncButton').onclick=()=>action(()=>api('/api/sync'));
 $('refreshCourse').onclick=()=>action(()=>api('/api/course/refresh',{id:selectedCourse}));
-$('startQueue').onclick=()=>action(async()=>{const ids=[...selected];data=await api('/api/queue/enqueue',{ids,speed:Number($('speedSelect').value),mode:$('playbackMode').value,concurrency:Number($('concurrencySelect').value),muted:$('muteVideos').checked});selected.clear();toast(`已加入 ${data.added} 个视频，按并发上限依次播放。`);});
+$('startQueue').onclick=()=>action(async()=>{const ids=[...selected];data=await api('/api/queue/enqueue',{ids,speed:Number($('speedSelect').value),mode:$('playbackMode').value,concurrency:Number($('concurrencySelect').value),muted:$('muteVideos').checked});selected.clear();toast(`已加入 ${data.added} 项任务，按并发上限依次执行。`);});
 for(const [id,verb] of [['pauseQueue','pause'],['resumeQueue','resume'],['stopQueue','stop'],['skipVideo','skip']])$(id).onclick=()=>action(()=>api('/api/queue/'+verb));
 $('focusPlayer').onclick=()=>action(()=>api('/api/player/focus'));
 $('stopService').onclick=()=>action(async()=>{await api('/api/service/stop');if(!extensionMode){events.close();$('connectionChip').innerHTML='<i></i>工具已退出';}toast(extensionMode?'已断开连接，工具创建的视频标签已关闭。':'服务已停止，工具创建的视频已暂停。');});

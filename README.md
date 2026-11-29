@@ -1,19 +1,19 @@
 # 雨课堂学习台
 
-课程与待办管理页面，连接你手动登录的 Chrome，通过雨课堂原有播放器在后台实际播放视频。支持选择校园版或雨课堂版、多选排队、播放中追加任务、同时运行1–16个独立视频会话和静音播放。GitHub Actions 生成 Chrome Manifest V3 插件 ZIP，安装插件不需要 Node.js、本地服务或浏览器调试端口。原 Node 工具保留为可选运行方式。
+课程与待办管理页面，连接你手动登录的 Chrome，通过雨课堂原有播放器在后台实际播放视频，并支持图文课程打开加载完成后自动关闭。支持选择校园版或雨课堂版、多选排队、播放中追加任务、同时运行1–16个独立任务会话和静音播放。GitHub Actions 生成 Chrome Manifest V3 插件 ZIP，安装插件不需要 Node.js、本地服务或浏览器调试端口。原 Node 工具保留为可选运行方式。
 
 默认使用“后台播放”，可以切换标签或操作其他窗口。每个视频仍由原播放器加载、解码并发送其正常观看日志；本地工具不生成自制观看心跳，不直接修改完成状态。登录失效、验证码或平台提示需要你手动处理。
 
 ## Chrome 插件安装与使用
 
-1. 在 [GitHub Releases](https://github.com/ivanzqg/ykt-desk/releases) 下载 `YuketangStudyDesk-1.3.0-chrome.zip`。也可从 [GitHub Actions](https://github.com/ivanzqg/ykt-desk/actions/workflows/chrome-extension.yml) 的成功运行下载 `yuketang-chrome-*` artifact，解压其中的插件ZIP。
+1. 在 [GitHub Releases](https://github.com/ivanzqg/ykt-desk/releases) 下载 `YuketangStudyDesk-1.3.1-chrome.zip`。也可从 [GitHub Actions](https://github.com/ivanzqg/ykt-desk/actions/workflows/chrome-extension.yml) 的成功运行下载 `yuketang-chrome-*` artifact，解压其中的插件ZIP。
 2. 使用 Chrome 118+，打开 `chrome://extensions`，开启“开发者模式”，点击“加载已解压的扩展程序”，选择包含 `manifest.json` 的目录。
 3. 点击工具栏的“雨课堂学习台”打开管理页面，通过“页面版本”选择校园版或雨课堂版，登录后点击“连接浏览器”。登录、连接页和课程接口均使用所选域名；切换版本会断开旧连接，需重新连接、同步。
-4. 勾选多个视频，或用“多选全部课程视频”选择当前学期筛选范围中的可播放任务，设置倍速、1–16并发及“视频静音”，点击“加入队列并开始”。超过并发上限的任务会排队，前面的任务完成或跳过后自动补位。
+4. 勾选多个视频或图文任务，或用“多选全部视频与图文”选择当前学期筛选范围中的可学习任务，设置倍速、1–16并发及“视频静音”，点击“加入队列并开始”。超过并发上限的任务会排队，前面的任务完成或跳过后自动补位；图文课程会在打开页面加载完成后自动关闭。
 5. 播放过程中可以继续多选，点击“追加”加入当前队列，原并发、倍速和静音设置继续生效。队列显示播放、排队与完成数量。一个队列最多200个视频，重复加入会忽略已有任务；暂停期间追加的任务等待继续。
 6. 点击“断开连接”停止队列并关闭插件创建的受控标签。重新打开插件保留课程缓存和任务选择，需重新连接、同步后主动开始。
 
-本地安装目录为 `dist/chrome-extension/unpacked/`。插件通过 `chrome.debugger` 控制自己创建的雨课堂标签，使用 `chrome.storage.local` 保存课程、页面版本和播放计划（含静音选项）。完整权限说明、运行限制和安装步骤见 [Chrome 插件说明](docs/chrome-extension.md)。
+本地安装目录为 `dist/chrome-extension/unpacked/`。插件通过 `chrome.debugger` 控制自己创建的雨课堂标签，自动将插件打开的雨课堂网页归入独立的“雨课堂学习台”标签组，并使用 `chrome.storage.local` 保存课程、页面版本和播放计划（含静音选项）。完整权限说明、运行限制和安装步骤见 [Chrome 插件说明](docs/chrome-extension.md)。
 
 ## Node 源码启动（可选）
 
@@ -43,6 +43,7 @@ npm start
 - 不跳转到结尾，不上传自制观看心跳，不修改服务器进度。
 - “播放位置”反映播放器位置，“服务器观看覆盖率”来自雨课堂学生接口。
 - 每段结束后等待服务器明确返回 `completed`，才标记完成并刷新该课程。
+- 图文课程加入队列后会打开对应的雨课堂图文页面，等待页面与正文内容加载完成后自动关闭该标签并刷新课程进度。
 - 后台模式对每个独立调试会话启用 Chrome 的 `Emulation.setFocusEmulationEnabled`，让原播放器在后台保持活动；不会反复切换用户正在操作的标签。这里是浏览器焦点仿真，不能理解为用户同时注意多段视频。插件如遇不支持此命令的 Chrome，会提示升级或选择前台模式。
 - 开始前读取课程设置。如果平台设置明确禁止同一课程多视频同时播放，工具拒绝该课程的并发启动，需将并发数设为1。
 - 前台模式仅支持一段视频。要求窗口焦点的课程在失焦时会自动切回播放页恢复焦点；后台模式失焦时自动补发焦点仿真。
@@ -82,11 +83,11 @@ npm run check
 - 上传 `yuketang-chrome-*` artifact，包括插件ZIP、SHA-256、构建信息和安装说明，保留30天。构建信息记录GitHub提交和对应Actions运行地址。
 - `release`：只在推送版本标签时运行；等待测试、打包和包校验完成后，将4个发布文件上传至同名Release。先创建草稿，上传全部附件后公开；已公开且内容一致的Release在重跑时保留。
 
-发布版本时，标签必须和 `package.json` 一致，例如当前版本 `1.3.0`：
+发布版本时，标签必须和 `package.json` 一致，例如当前版本 `1.3.1`：
 
 ```powershell
-git tag -a v1.3.0 -m "Release v1.3.0"
-git push origin v1.3.0
+git tag -a v1.3.1 -m "Release v1.3.1"
+git push origin v1.3.1
 ```
 
 版本不匹配时打包失败，不会发布。Release附件长期保留，不受Actions artifact的30天期限限制。Release任务使用仓库自带的 `GITHUB_TOKEN`，只有该任务获得 `contents: write`，无需配置额外密钥。分支推送和Pull Request继续仅测试、打包。

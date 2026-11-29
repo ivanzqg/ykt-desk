@@ -1,5 +1,5 @@
 import { PlaybackQueue } from './queue.mjs';
-import { SPEEDS } from './browser-core.mjs';
+import { SPEEDS, VIDEO_TYPE, isQueueableTaskType } from './browser-core.mjs';
 
 export const PLAYBACK_MODES = ['background','foreground'];
 export const MAX_CONCURRENCY = 16;
@@ -21,7 +21,7 @@ export class PlaybackPool {
     this.requeueLimit=timing.requeueLimit ?? 1;
     this.cooldownUntil=new Map();
     this.active=new Map();this.controller=null;this.runner=null;this.starting=false;this.adding=false;
-    this.state={status:'idle',items:[],activeId:null,activeIds:[],mode:'background',concurrency:2,speed:1.5,muted:false,requiresForeground:null,message:'选择视频，开始后台播放',updatedAt:null};
+    this.state={status:'idle',items:[],activeId:null,activeIds:[],mode:'background',concurrency:2,speed:1.5,muted:false,requiresForeground:null,message:'选择视频或图文，开始学习',updatedAt:null};
   }
   emit() {
     const live=[...this.active.values()];
@@ -33,7 +33,7 @@ export class PlaybackPool {
       const attentionItem=live.find(x=>x.queue.state.status==='needs_attention')?.item;
       const authAttention=live.find(x=>x.queue.state.status==='needs_attention' && x.item.authFailure)?.item;
       this.state.status=authAttention?'needs_attention':playing.length?'running':attentionItem?'needs_attention':live.some(x=>x.queue.state.status==='waiting_focus')?'waiting_focus':'running';
-      this.state.message=this.state.status==='needs_attention'?(authAttention?`登录或权限失效，请重新登录后点击继续：${authAttention.message}`:'部分任务需要处理，请查看各视频状态'):this.state.status==='waiting_focus'?'请返回前台播放页':`同时播放 ${playing.length} / ${this.state.concurrency} 个视频`;
+      this.state.message=this.state.status==='needs_attention'?(authAttention?`登录或权限失效，请重新登录后点击继续：${authAttention.message}`:'部分任务需要处理，请查看各任务状态'):this.state.status==='waiting_focus'?'请返回前台播放页':`同时进行 ${playing.length} / ${this.state.concurrency} 个任务`;
     }
     this.state.updatedAt=new Date().toISOString();this.update();
   }
@@ -60,20 +60,20 @@ export class PlaybackPool {
   uniqueIds(ids) {
     if(!Array.isArray(ids) || !ids.every(id=>typeof id==='string'))throw new Error('无效的任务列表');
     const unique=[...new Set(ids)];
-    if(!unique.length || unique.length>200)throw new Error('请选择 1–200 个视频');
+    if(!unique.length || unique.length>200)throw new Error('请选择 1–200 个视频或图文任务');
     return unique;
   }
   makeItems(ids,speed,muted) {
     return ids.map(id=>{
       const found=this.findTask(id);
-      if(!found || found.course.error || found.task.type!==0 || found.task.expired || ['completed','unknown'].includes(found.task.status))throw new Error('请选择已同步成功课程中未完成且未超时的视频');
-      return {id,courseId:found.course.id,name:found.task.name,courseName:found.course.name,status:'queued',position:0,duration:0,coverage:null,speed,muted,message:'',requeued:0};
+      if(!found || found.course.error || !isQueueableTaskType(found.task.type) || found.task.expired || ['completed','unknown'].includes(found.task.status))throw new Error('请选择已同步成功课程中未完成且未超时的视频或图文');
+      return {id,courseId:found.course.id,type:found.task.type,name:found.task.name,courseName:found.course.name,status:'queued',position:0,duration:0,coverage:null,speed,muted,message:'',requeued:0};
     });
   }
   async checkPolicies(items,concurrency) {
     if(concurrency<=1)return;
     const courseCounts=new Map();
-    for(const item of items)courseCounts.set(item.courseId,(courseCounts.get(item.courseId)||0)+1);
+    for(const item of items)if(item.type===VIDEO_TYPE)courseCounts.set(item.courseId,(courseCounts.get(item.courseId)||0)+1);
     for(const [courseId,count]of courseCounts){
       if(count>1 && !(await this.bridge.playbackPolicy(courseId)).multiplePlayAllowed)throw new Error('课程设置不允许同时播放多视频，请将并发数设为 1');
     }
@@ -86,7 +86,7 @@ export class PlaybackPool {
     const known=new Set(this.state.items.map(i=>i.id));
     const newIds=this.uniqueIds(ids).filter(id=>!known.has(id));
     if(!newIds.length)return 0;
-    if(this.state.items.length+newIds.length>200)throw new Error('一个队列最多容纳 200 个视频');
+    if(this.state.items.length+newIds.length>200)throw new Error('一个队列最多容纳 200 个任务');
     this.adding=true;
     try {
       const items=this.makeItems(newIds,this.state.speed,this.state.muted);

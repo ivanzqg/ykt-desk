@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {build} from 'esbuild';
-import {ChromeTransport, ExtensionBrowser, recoverOwnedTabs} from '../../extension/browser.mjs';
+import {ChromeTransport, ExtensionBrowser, TAB_GROUP_TITLE, TAB_GROUP_COLOR, recoverOwnedTabs} from '../../extension/browser.mjs';
 import {validateManifest} from '../../scripts/extension-package.mjs';
 import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
@@ -14,15 +14,19 @@ class Event {
   fire(...args) { return [...this.listeners].map(fn => fn(...args)); }
 }
 function fakeChrome(stored = {}) {
-  const tabs = new Map(), attached = new Set(), calls = [], local = {}, session = {};
+  const tabs = new Map(), groups = new Map(), attached = new Set(), calls = [], local = {}, session = {};
   const onDetach = new Event(), onRemoved = new Event();
   Object.assign(local, structuredClone(stored));
-  let sequence = 0, focusSupported = true;
+  let sequence = 0, groupSequence = 0, focusSupported = true;
   const storageArea = store => ({
     async get(keys) { return Object.fromEntries((Array.isArray(keys)?keys:[keys]).filter(k => k in store).map(k => [k, structuredClone(store[k])])); },
     async set(value) { Object.assign(store, structuredClone(value)); },
     async setAccessLevel(value) { calls.push(['access', value.accessLevel]); },
   });
+  const pruneEmptyGroup = groupId => {
+    if (!Number.isInteger(groupId) || groupId < 0) return;
+    if (![...tabs.values()].some(t => t.groupId === groupId)) groups.delete(groupId);
+  };
   const api = {
     runtime:{
       id:'test-extension', getURL:name => 'chrome-extension://test-extension/'+name,
@@ -33,10 +37,48 @@ function fakeChrome(stored = {}) {
     storage:{local:storageArea(local), session:storageArea(session)},
     tabs:{
       onRemoved,
-      async create(options) { const tab = {...options,id:++sequence,windowId:1}; tabs.set(tab.id,tab); calls.push(['create',tab.id,options]); return tab; },
+      async create(options) { const tab = {...options,id:++sequence,windowId:options.windowId ?? 1,groupId:-1}; tabs.set(tab.id,tab); calls.push(['create',tab.id,options]); return tab; },
       async get(id) { if (!tabs.has(id)) throw new Error('Tab missing'); return tabs.get(id); },
       async update(id,options) { Object.assign(await this.get(id),options); calls.push(['update',id,options]); return tabs.get(id); },
-      async remove(id) { tabs.delete(id); attached.delete(id); calls.push(['remove',id]); onRemoved.fire(id); },
+      async remove(id) { const prevGroup = tabs.get(id)?.groupId; tabs.delete(id); attached.delete(id); pruneEmptyGroup(prevGroup); calls.push(['remove',id]); onRemoved.fire(id); },
+      async group(options) {
+        const tabIds = Array.isArray(options.tabIds) ? options.tabIds : [options.tabIds];
+        if (!tabIds.length) throw new Error('No tabs');
+        let groupId = options.groupId;
+        if (groupId !== undefined) {
+          if (!groups.has(groupId)) throw new Error('No group with id: ' + groupId);
+        } else {
+          const firstTab = await this.get(tabIds[0]);
+          const windowId = options.createProperties?.windowId ?? firstTab.windowId;
+          groupId = ++groupSequence;
+          groups.set(groupId, {id:groupId, windowId, title:'', color:'grey', collapsed:false});
+        }
+        const targetGroup = groups.get(groupId);
+        for (const tabId of tabIds) {
+          const tab = await this.get(tabId);
+          const prevGroup = tab.groupId;
+          tab.groupId = groupId;
+          tab.windowId = targetGroup.windowId;
+          if (prevGroup !== groupId) pruneEmptyGroup(prevGroup);
+        }
+        calls.push(['group', tabIds, groupId]);
+        return groupId;
+      },
+    },
+    tabGroups:{
+      async get(groupId) { if (!groups.has(groupId)) throw new Error('No group with id: ' + groupId); return structuredClone(groups.get(groupId)); },
+      async update(groupId, props) {
+        if (!groups.has(groupId)) throw new Error('No group with id: ' + groupId);
+        Object.assign(groups.get(groupId), props);
+        calls.push(['groupUpdate', groupId, props]);
+        return structuredClone(groups.get(groupId));
+      },
+      async query(filter = {}) {
+        return [...groups.values()].filter(g =>
+          (filter.title === undefined || g.title === filter.title) &&
+          (filter.windowId === undefined || g.windowId === filter.windowId)
+        ).map(g => structuredClone(g));
+      },
     },
     windows:{async update(id,options) { calls.push(['window',id,options]); }},
     debugger:{
@@ -67,10 +109,10 @@ function fakeChrome(stored = {}) {
     },
     responses:new Map(),
   };
-  return {api,tabs,attached,calls,local,session,unsupportedFocus(){focusSupported=false;}};
+  return {api,tabs,groups,attached,calls,local,session,unsupportedFocus(){focusSupported=false;}};
 }
-async function until(fn) {
-  for (let i=0;i<100;i++) { if (fn()) return; await new Promise(resolve=>setTimeout(resolve,5)); }
+async function until(fn, limit = 100) {
+  for (let i=0;i<limit;i++) { if (fn()) return; await new Promise(resolve=>setTimeout(resolve,5)); }
   throw new Error('Extension condition timed out');
 }
 
@@ -84,10 +126,33 @@ test('extension uses independent Chrome debugger tabs and closes only owned tabs
   assert.equal(f.tabs.get(second.sessionId).autoDiscardable,false);
   assert.equal(f.calls.filter(c=>c[0]==='command'&&c[2]==='Emulation.setFocusEmulationEnabled').length,2);
   assert.equal(f.attached.has(user.id),false);
+  assert.equal(user.groupId,-1);
+  assert.equal(f.groups.size,1);
+  const groupId=f.tabs.get(first.sessionId).groupId;
+  assert.ok(groupId>0);
+  assert.equal(f.tabs.get(second.sessionId).groupId,groupId);
+  assert.equal(f.groups.get(groupId).title,TAB_GROUP_TITLE);
+  assert.equal(f.groups.get(groupId).color,TAB_GROUP_COLOR);
   await transport.close();
   assert.deepEqual([...f.tabs.keys()],[user.id]);
   assert.equal(f.api.debugger.onDetach.listeners.size,0);
   assert.deepEqual(f.session.ownedTabs,[]);
+});
+test('concurrent extension tabs share a single tab group and recreate it after all grouped tabs close',async()=>{
+  const f=fakeChrome(), transport=new ChromeTransport(f.api);
+  const created=await Promise.all([1,2,3,4].map(n=>transport.create(`https://tsinghua.yuketang.cn/ai-workspace/lms-graph/1/video/${n}`,true)));
+  assert.equal(f.groups.size,1);
+  const firstGroupId=f.tabs.get(created[0].sessionId).groupId;
+  assert.ok(created.every(p=>f.tabs.get(p.sessionId).groupId===firstGroupId));
+  assert.equal(f.groups.get(firstGroupId).title,TAB_GROUP_TITLE);
+  for(const page of created)await transport.closeTab(page.sessionId);
+  assert.equal(f.groups.size,0);
+  const next=await transport.create('https://tsinghua.yuketang.cn/ai-workspace/lms-graph/1/graph/9',true);
+  assert.equal(f.groups.size,1);
+  const recreatedId=f.tabs.get(next.sessionId).groupId;
+  assert.notEqual(recreatedId,firstGroupId);
+  assert.equal(f.groups.get(recreatedId).title,TAB_GROUP_TITLE);
+  await transport.close();
 });
 test('unsupported background focus cleans up its tab and reports a usable error',async()=>{
   const f=fakeChrome(),transport=new ChromeTransport(f.api);f.unsupportedFocus();
@@ -134,6 +199,7 @@ test('service worker recovery closes matching owned tabs and ignores stale tab I
 test('Manifest fails validation if extra domains or external messaging are enabled',async()=>{
   const manifest=JSON.parse(await readFile(new URL('../../extension/manifest.json',import.meta.url),'utf8'));
   validateManifest(manifest);
+  assert.throws(()=>validateManifest({...manifest,permissions:['debugger','storage','tabs']}),/权限/);
   assert.throws(()=>validateManifest({...manifest,host_permissions:['<all_urls>']}),/域名/);
   assert.throws(()=>validateManifest({...manifest,externally_connectable:{matches:['https://example.com/*']}}),/外部入口/);
 });
@@ -169,6 +235,11 @@ test('bundled worker connects, syncs course todos, and disconnects without a loc
   f.api.responses.set('/c27/online_courseware/course/classroom/1/3/todo_list/?client_type=web&term=latest&uv_id=2598', {data:{count:{total:2},result:[{leaf_id:4,name:'视频一',type:0},{leaf_id:5,name:'作业一',type:6}]}});
   await f.action('/api/browser/open');const loginId=[...f.tabs.keys()][0];
   assert.equal((await f.action('/api/connect')).connection.connected,true);
+  const dataId=[...f.tabs.keys()].find(id=>id!==loginId);
+  assert.equal(f.groups.size,1);
+  assert.ok(f.tabs.get(loginId).groupId>0);
+  assert.equal(f.tabs.get(dataId).groupId,f.tabs.get(loginId).groupId);
+  assert.equal(f.groups.get(f.tabs.get(loginId).groupId).title,TAB_GROUP_TITLE);
   const synced=await f.action('/api/sync');
   assert.equal(synced.courses[0].name,'测试课程');assert.equal(synced.courses[0].tasks.length,2);assert.equal(synced.cacheOnly,false);
   assert.equal(f.local.courses[0].tasks[1].type,6);
@@ -305,4 +376,24 @@ test('extension mute controls the owned tab as well as the media without muting 
   const tab=f.tabs.get(bridge.playerPage.sessionId);tab.url='https://example.com/';
   await assert.rejects(bridge.setMuted(true),/雨课堂/);assert.equal(tab.muted,false);
   await transport.close();
+});
+test('bundled worker opens an article task tab, completes after load, and closes only the article tab',async t=>{
+  const f=await workerFixture();t.after(()=>f.action('/api/service/stop'));
+  f.api.responses.set('/mooc-api/v1/lms/user/user-courses/?status=1&page=1&no_page=1&no_term=true&uv_id=2598',{data:{count:1,product_list:[{classroom_id:1,course_id:2,sku_id:3,course_sign:'sign',course_name:'测试课程'}]}});
+  f.api.responses.set('/c27/online_courseware/course/classroom/1/3/study_stat/?term=latest&uv_id=2598',{data:{study_progress:50,unit_progress:{completed:0,total:1},unfinished:{total:1}}});
+  f.api.responses.set('/c27/online_courseware/course/classroom/1/3/todo_list/?client_type=web&term=latest&uv_id=2598',{data:{count:{total:1},result:[{leaf_id:9,name:'导学图文',type:3}]}});
+  await f.action('/api/connect');
+  const dataTabId=[...f.tabs.keys()][0];
+  await f.action('/api/sync');
+  const started=await f.action('/api/queue/enqueue',{ids:['1:9'],speed:1.5,concurrency:2,muted:false});
+  assert.equal(started.added,1);
+  await until(()=>f.local.restoredPlan?.ids.length===0 && f.tabs.size===1, 600);
+  const finalState=await f.action('/api/state');
+  assert.equal(finalState.queue.items[0].status,'completed');
+  assert.deepEqual([...f.tabs.keys()],[dataTabId]);
+  assert.ok(f.calls.some(c=>c[0]==='create'&&c[2].url.includes('/ai-workspace/lms-graph/1/graph/9')));
+  assert.ok(f.calls.some(c=>c[0]==='remove'&&c[1]!==dataTabId));
+  assert.equal(f.groups.size,1);
+  const dataGroupId=f.tabs.get(dataTabId).groupId;
+  assert.ok(f.calls.some(c=>c[0]==='group'&&c[2]===dataGroupId&&c[1][0]!==dataTabId));
 });

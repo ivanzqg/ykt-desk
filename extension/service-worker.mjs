@@ -127,7 +127,7 @@ async function dispatch(route, input) {
     return state();
   }
   if (route === '/api/browser/open') {
-    await chrome.tabs.create({url:loginUrl(input.platform ?? bridge.platform), active:true});
+    await bridge.openTask(loginUrl(input.platform ?? bridge.platform));
     return {endpoint:''};
   }
   if (route === '/api/connect') {

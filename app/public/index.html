@@ -21,7 +21,7 @@
     </aside>
     <main>
       <header class="topbar"><div class="breadcrumbs">学习空间 <span>/</span> 课程与待办</div><div class="service-controls"><div class="connection-chip" id="connectionChip"><i></i>浏览器未连接</div><button class="text-button" id="stopService">退出工具</button></div></header>
-      <section class="page-heading"><div><div class="eyebrow">一步一步，保持进度</div><h1>今天，继续学习。</h1><p>把课程待办放在一起，按你的节奏观看视频。</p></div><button class="button secondary" id="syncButton">↻ 同步课程</button></section>
+      <section class="page-heading"><div><div class="eyebrow">一步一步，保持进度</div><h1>今天，继续学习。</h1><p>把课程待办放在一起，按你的节奏完成视频与图文学习。</p></div><button class="button secondary" id="syncButton">↻ 同步课程</button></section>
       <section class="connection-panel" id="connectionPanel">
         <div class="connection-icon">↗</div><div class="connection-copy"><h2>连接你的雨课堂</h2><p id="connectionMessage">在 Chrome 中手动登录，然后连接学习台。</p></div>
         <label class="platform-label" for="platformSelect">页面版本 <select id="platformSelect"><option value="school">校园版</option><option value="official">雨课堂版</option></select></label>
@@ -32,29 +32,29 @@
       <div id="cacheBanner" class="cache-banner" hidden>正在展示上次读取的课程，请连接浏览器并同步后开始播放。</div>
       <section class="stats-grid" aria-label="学习概览">
         <article><span>课程班级</span><strong id="statCourses">—</strong><small id="statCoursesDetail">全部课程</small></article>
-        <article><span>待看视频</span><strong id="statVideos">—</strong><small>按正常观看覆盖率记录</small></article>
+        <article><span>待学视频 / 图文</span><strong id="statVideos">—</strong><small>视频按覆盖率记录 · 图文加载即完成</small></article>
         <article><span>作业与练习</span><strong id="statAssignments">—</strong><small>在雨课堂页面中处理</small></article>
         <article><span>已超时待办</span><strong id="statExpired" class="warm">—</strong><small>超时任务不会自动加入播放</small></article>
       </section>
       <div class="workspace">
         <section class="tasks-panel">
           <div class="section-head"><div><div class="eyebrow" id="courseSubtitle">全部课程</div><h2 id="courseTitle">待办任务</h2></div><button class="text-button" id="refreshCourse" hidden>刷新此课程</button></div>
-          <div class="toolbar"><div class="filters" id="taskFilters"><button data-filter="all" class="selected">全部</button><button data-filter="video">视频</button><button data-filter="assignment">作业 / 练习</button><button data-filter="completed">已完成</button></div><label class="search"><span>⌕</span><input id="search" placeholder="搜索任务或课程" aria-label="搜索任务"></label></div>
-          <div class="selection-bar"><label><input type="checkbox" id="selectAll">选择本页可播放视频</label><button class="text-button" id="selectAllVideos">多选全部课程视频</button><span id="selectionCount">未选择</span><button class="text-button" id="clearSelection">清空选择</button></div>
+          <div class="toolbar"><div class="filters" id="taskFilters"><button data-filter="all" class="selected">全部</button><button data-filter="video">视频</button><button data-filter="article">图文</button><button data-filter="assignment">作业 / 练习</button><button data-filter="completed">已完成</button></div><label class="search"><span>⌕</span><input id="search" placeholder="搜索任务或课程" aria-label="搜索任务"></label></div>
+          <div class="selection-bar"><label><input type="checkbox" id="selectAll">选择本页视频与图文</label><button class="text-button" id="selectAllVideos">多选全部视频与图文</button><span id="selectionCount">未选择</span><button class="text-button" id="clearSelection">清空选择</button></div>
           <div class="table-wrap"><table><thead><tr><th class="check-col"></th><th>学习任务</th><th>截止时间</th><th>状态</th><th></th></tr></thead><tbody id="taskRows"></tbody></table></div>
           <div class="empty" id="emptyState" hidden><div>✓</div><h3 id="emptyTitle">这里暂时没有待办</h3><p id="emptyDescription">可以切换课程或任务类型，查看其他学习内容。</p></div>
           <footer class="panel-footer"><span id="taskCount">0 项任务</span><span id="lastSync">尚未同步</span></footer>
         </section>
         <aside class="player-panel">
-          <div class="section-head"><div class="player-label"><span class="play-icon">▶</span><h2>视频队列</h2></div><span id="queueBadge" class="badge neutral">未开始</span></div>
-          <div class="queue-intro" id="queueIntro"><span class="queue-art">▷</span><h3>把学习安排好</h3><p>选择待看视频，在后台播放。可同时运行多个视频，分别核对服务器完成状态。</p></div>
-          <div class="now-playing" id="nowPlaying" hidden><small>当前视频</small><h3 id="playingTitle"></h3><p id="playingCourse"></p><div class="progress-track"><div id="playProgress"></div></div><div class="time-row"><span id="playTime">00:00 / 00:00</span><span id="actualSpeed">1.5×</span></div><div class="coverage-row"><span>服务器观看覆盖率</span><strong id="serverCoverage">等待读取</strong></div></div>
+          <div class="section-head"><div class="player-label"><span class="play-icon">▶</span><h2>学习队列</h2></div><span id="queueBadge" class="badge neutral">未开始</span></div>
+          <div class="queue-intro" id="queueIntro"><span class="queue-art">▷</span><h3>把学习安排好</h3><p>选择待看视频或图文课程，在后台依次完成。视频核对观看覆盖率，图文打开加载完成后自动关闭。</p></div>
+          <div class="now-playing" id="nowPlaying" hidden><small id="playingKind">当前视频</small><h3 id="playingTitle"></h3><p id="playingCourse"></p><div class="progress-track"><div id="playProgress"></div></div><div class="time-row"><span id="playTime">00:00 / 00:00</span><span id="actualSpeed">1.5×</span></div><div class="coverage-row"><span id="coverageLabel">服务器观看覆盖率</span><strong id="serverCoverage">等待读取</strong></div></div>
           <label class="speed-label" for="speedSelect">播放倍速 <select id="speedSelect"><option value="1">1×</option><option value="1.25">1.25×</option><option value="1.5" selected>1.5×</option><option value="2">2×</option></select></label>
           <label class="speed-label" for="playbackMode">播放方式 <select id="playbackMode"><option value="background">后台播放</option><option value="foreground">前台播放</option></select></label>
-          <label class="speed-label" for="concurrencySelect">同时播放 <select id="concurrencySelect"><option value="1">1 个视频</option><option value="2" selected>2 个视频</option><option value="3">3 个视频</option><option value="4">4 个视频</option><option value="5">5 个视频</option><option value="6">6 个视频</option><option value="7">7 个视频</option><option value="8">8 个视频</option><option value="9">9 个视频</option><option value="10">10 个视频</option><option value="11">11 个视频</option><option value="12">12 个视频</option><option value="13">13 个视频</option><option value="14">14 个视频</option><option value="15">15 个视频</option><option value="16">16 个视频</option></select></label>
+          <label class="speed-label" for="concurrencySelect">同时进行 <select id="concurrencySelect"><option value="1">1 个任务</option><option value="2" selected>2 个任务</option><option value="3">3 个任务</option><option value="4">4 个任务</option><option value="5">5 个任务</option><option value="6">6 个任务</option><option value="7">7 个任务</option><option value="8">8 个任务</option><option value="9">9 个任务</option><option value="10">10 个任务</option><option value="11">11 个任务</option><option value="12">12 个任务</option><option value="13">13 个任务</option><option value="14">14 个任务</option><option value="15">15 个任务</option><option value="16">16 个任务</option></select></label>
           <label class="mute-label" for="muteVideos"><span>视频静音</span><input type="checkbox" id="muteVideos"><small>播放期间也可切换</small></label>
           <button class="button primary wide" id="startQueue">▶ 多选并加入队列</button>
-          <div class="queue-summary" id="queueSummary">按并发上限播放，其余视频自动排队</div>
+          <div class="queue-summary" id="queueSummary">按并发上限进行，其余任务自动排队</div>
           <div class="queue-controls" id="queueControls" hidden><button class="button secondary" id="pauseQueue">暂停</button><button class="button secondary" id="resumeQueue" hidden>继续</button><button class="button secondary" id="stopQueue">停止</button></div>
           <div class="player-links" id="playerLinks" hidden><button id="focusPlayer" class="text-button">打开播放页面 ↗</button><button id="skipVideo" class="text-button">跳过当前</button></div>
           <div class="queue-message" id="queueMessage" role="status"></div><ol class="queue-list" id="queueList"></ol>

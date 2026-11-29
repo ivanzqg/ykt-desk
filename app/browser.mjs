@@ -3,7 +3,7 @@ import { access, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import { BrowserCore, loginUrl } from './browser-core.mjs';
-export { SCHOOL, SPEEDS, validatePageUrl, videoUrl } from './browser-core.mjs';
+export { SCHOOL, SPEEDS, validatePageUrl, videoUrl, articleUrl } from './browser-core.mjs';
 const LOOPBACK = new Set(['127.0.0.1', '[::1]', 'localhost']);
 export function validateEndpoint(value) {
   const url = new URL(value);

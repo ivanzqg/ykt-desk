@@ -159,3 +159,62 @@ test('autoRecover retries player load timeouts and defers instead of treating th
   assert.equal(queue.state.items[0].authFailure,undefined);
   assert.match(queue.state.items[0].message,/播放器未就绪/);
 });
+test('article task opens page, waits until loaded, closes page, and refreshes course',async()=>{
+  const course={id:3203824,courseId:1359324,skuId:907830,name:'会计学'};
+  const task={id:'3203824:6067668',leafId:6067668,name:'图文资料',type:3,status:'pending',expired:false};
+  let checks=0,navigated=0,closed=0,refreshes=0,progressCalls=0,speedCalls=0;
+  const bridge={
+    progress:async()=>{progressCalls++;return {completed:0,rate:0};},
+    navigateArticle:async()=>{navigated++;},
+    articleState:async()=>({readyState:++checks>=2?'complete':'interactive',loaded:checks>=2}),
+    closePlayer:async()=>{closed++;},
+    setSpeed:async()=>{speedCalls++;},
+    setMuted:async()=>{},
+    pause:async()=>{},
+  };
+  const queue=new PlaybackQueue(bridge,id=>id===task.id?{course,task}:null,()=>{},async()=>{refreshes++;},{pollMs:5,loadAttempts:5,articleSettleMs:5});
+  await queue.start([task.id],1.5);
+  await queue.setSpeed(2);
+  await queue.setMuted(true);
+  await until(()=>queue.state.status==='finished');
+  assert.equal(navigated,1);assert.equal(closed,1);assert.equal(refreshes,1);
+  assert.equal(progressCalls,0);assert.equal(speedCalls,0);
+  assert.equal(queue.state.items[0].status,'completed');
+  assert.equal(queue.state.items[0].coverage,1);
+});
+test('article task skips and closes its page cleanly while loading',async()=>{
+  const course={id:3203824,courseId:1359324,skuId:907830,name:'会计学'};
+  const task={id:'3203824:6067668',leafId:6067668,name:'图文资料',type:3,status:'pending',expired:false};
+  let closed=0,releaseNav;
+  const bridge={
+    navigateArticle:()=>new Promise(resolve=>{releaseNav=resolve;}),
+    articleState:async()=>({readyState:'complete',loaded:true}),
+    closePlayer:async()=>{closed++;},
+    pause:async()=>{},
+  };
+  const queue=new PlaybackQueue(bridge,id=>id===task.id?{course,task}:null,()=>{},async()=>{},{pollMs:5,loadAttempts:2,articleSettleMs:5});
+  await queue.start([task.id],1.5);
+  await until(()=>!!releaseNav);
+  await queue.skip();releaseNav();
+  await until(()=>queue.state.status==='finished');
+  assert.equal(queue.state.items[0].status,'skipped');
+  assert.equal(closed,1);
+});
+test('article load timeout retries and defers under autoRecover without marking auth failure',async()=>{
+  const course={id:3203824,courseId:1359324,skuId:907830,name:'会计学'};
+  const task={id:'3203824:6067668',leafId:6067668,name:'图文资料',type:3,status:'pending',expired:false};
+  let navigations=0;
+  const bridge={
+    navigateArticle:async()=>{navigations++;},
+    articleState:async()=>({readyState:'interactive',loaded:false}),
+    closePlayer:async()=>{},
+    pause:async()=>{},
+  };
+  const queue=new PlaybackQueue(bridge,id=>id===task.id?{course,task}:null,()=>{},async()=>{},{pollMs:5,loadAttempts:2,articleSettleMs:5,autoRecover:true,autoRetryLimit:1,retryDelayMs:5});
+  await queue.start([task.id],1.5);
+  await until(()=>queue.state.status==='finished');
+  assert.equal(navigations,2);
+  assert.equal(queue.state.items[0].status,'deferred');
+  assert.equal(queue.state.items[0].authFailure,undefined);
+  assert.match(queue.state.items[0].message,/图文页面加载超时/);
+});

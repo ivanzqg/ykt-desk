@@ -5,6 +5,11 @@ export const OFFICIAL = 'https://pro.yuketang.cn';
 const ORIGINS = new Set([SCHOOL, OFFICIAL]);
 export const PLATFORMS = {school:{origin:SCHOOL,name:'校园版'},official:{origin:OFFICIAL,name:'雨课堂版'}};
 export const SPEEDS = [0.5, 1, 1.25, 1.5, 2];
+export const VIDEO_TYPE = 0;
+export const ARTICLE_TYPE = 3;
+export function isQueueableTaskType(type) {
+  return type === VIDEO_TYPE || type === ARTICLE_TYPE;
+}
 export function validatePlatform(platform) {
   if (!Object.hasOwn(PLATFORMS, platform)) throw new Error('请选择校园版或雨课堂版');
   return platform;
@@ -36,14 +41,26 @@ export function taskUrl(course, task, platform = 'school') {
   if (task.url) {
     const url = new URL(validatePageUrl(task.url));
     // LMS landing pages use different paths on the two platforms.
-    if (url.pathname.startsWith('/pro/lms/') || url.pathname.startsWith('/v2/web/studentLog/')) return courseUrl(course, platform);
+    if (/^\/pro\/lms\/[^/]+\/\d+\/studycontent\/?$/.test(url.pathname) || url.pathname.startsWith('/v2/web/studentLog/')) return courseUrl(course, platform);
     return platformPageUrl(url.href, platform);
   }
-  return task.type === 0 ? videoUrl(course, task, platform) : courseUrl(course, platform);
+  if (task.type === VIDEO_TYPE) return videoUrl(course, task, platform);
+  if (task.type === ARTICLE_TYPE) return articleUrl(course, task, platform);
+  return courseUrl(course, platform);
 }
 export function videoUrl(course, task, platform) {
-  if (task.type !== 0 || !Number.isSafeInteger(Number(task.leafId))) throw new Error('此任务不是视频');
+  if (task.type !== VIDEO_TYPE || !Number.isSafeInteger(Number(task.leafId))) throw new Error('此任务不是视频');
   const url = task.url ? validatePageUrl(task.url) : `${SCHOOL}/ai-workspace/lms-graph/${course.id}/video/${task.leafId}?node_id=${task.chapterId || 0}&fromProIframe=1&isyth=1&is_chapter=1`;
+  return platform === undefined ? url : platformPageUrl(url, platform);
+}
+export function articleUrl(course, task, platform) {
+  if (task.type !== ARTICLE_TYPE || !Number.isSafeInteger(Number(task.leafId))) throw new Error('此任务不是图文');
+  const raw = task.url ? validatePageUrl(task.url) : '';
+  const parsed = raw ? new URL(raw) : null;
+  const isLanding = parsed && (/^\/pro\/lms\/[^/]+\/\d+\/studycontent\/?$/.test(parsed.pathname) || parsed.pathname.startsWith('/v2/web/studentLog/'));
+  const url = raw && !isLanding
+    ? raw
+    : `${SCHOOL}/ai-workspace/lms-graph/${course.id}/graph/${task.leafId}?node_id=${task.chapterId || 0}&fromProIframe=1&isyth=1&is_chapter=1`;
   return platform === undefined ? url : platformPageUrl(url, platform);
 }
 
@@ -79,11 +96,11 @@ export class BrowserCore {
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description?.split('\n')[0] || '页面操作失败');
     return result.result.value;
   }
-  async waitForPage(page, origin) {
+  async waitForPage(page, origin, requireComplete = false) {
     for (let i = 0; i < 30; i++) {
       try {
         const ready = await this.evaluate(page, '({origin:location.origin,ready:document.readyState})');
-        if (ready.origin === origin && ready.ready !== 'loading') return;
+        if (ready.origin === origin && (requireComplete ? ready.ready === 'complete' : ready.ready !== 'loading')) return;
       } catch {}
       await new Promise(resolve => setTimeout(resolve, 300));
     }
@@ -164,6 +181,28 @@ export class BrowserCore {
     else await this.cdp.call('Page.navigate', { url }, this.playerPage.sessionId);
     await this.waitForPage(this.playerPage, new URL(url).origin);
     if (!this.background) await this.cdp.call('Page.bringToFront', {}, this.playerPage.sessionId);
+  }
+  async navigateArticle(course, task) {
+    const url = articleUrl(course, task, this.platform);
+    this.playerPolicy = null;
+    if (!this.playerPage) this.playerPage = await this.newPage(url);
+    else await this.cdp.call('Page.navigate', { url }, this.playerPage.sessionId);
+    await this.waitForPage(this.playerPage, new URL(url).origin);
+    if (!this.background) await this.cdp.call('Page.bringToFront', {}, this.playerPage.sessionId);
+  }
+  async articleState() {
+    return this.evaluate(this.playerPage, `(${function () {
+      if (!['https://tsinghua.yuketang.cn', 'https://pro.yuketang.cn'].includes(location.origin)) return { attention: '请在雨课堂页完成登录' };
+      const queryAll = selector => typeof document.querySelectorAll === 'function' ? [...document.querySelectorAll(selector)] : [];
+      const visible = el => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+      const modal = queryAll('.el-message-box__wrapper,.el-dialog__wrapper,[role="dialog"]').find(el => visible(el) && /验证码|身份验证|请.*验证|登录/.test(el.innerText));
+      if (modal) return { readyState: document.readyState, attention: modal.innerText.slice(0, 120), loaded: false };
+      const loading = queryAll('.el-loading-mask,.ant-spin-spinning,[aria-busy="true"]').some(visible);
+      const textLen = (document.body?.innerText || '').trim().length;
+      const hasMedia = typeof document.querySelector === 'function' && !!document.querySelector('img,iframe,canvas,article,.rich-text,.ql-editor,.markdown-body');
+      const hasContent = !document.body || textLen > 0 || hasMedia;
+      return { readyState: document.readyState, loaded: document.readyState === 'complete' && !loading && hasContent, loading };
+    }.toString()})()`);
   }
   async playerState() {
     const state = await this.evaluate(this.playerPage, `(${function () {
@@ -248,12 +287,19 @@ export class BrowserCore {
     await this.focusPlayer();
   }
   async focusPlayer() { if (this.playerPage) await this.cdp.call('Page.bringToFront', {}, this.playerPage.sessionId); }
+  async closePlayer() {
+    if (!this.playerPage) return;
+    const page = this.playerPage;
+    this.playerPage = null;
+    if (this.connected) await this.cdp.call('Target.closeTarget', { targetId: page.targetId }).catch(() => {});
+  }
   async openTask(url) { return this.newPage(validatePageUrl(url)); }
   async close() {
     for (const lane of this.lanes) await lane.close().catch(()=>{});
     this.lanes.clear();
     await this.pause().catch(() => {});
-    for (const page of [this.ownsConnection ? this.dataPage : null, this.playerPage]) if (page && this.connected) await this.cdp.call('Target.closeTarget', { targetId: page.targetId }).catch(() => {});
+    await this.closePlayer();
+    if (this.ownsConnection && this.dataPage && this.connected) await this.cdp.call('Target.closeTarget', { targetId: this.dataPage.targetId }).catch(() => {});
     if (this.ownsConnection) this.cdp?.close();
     this.cdp = null; this.playerPage = null;
   }

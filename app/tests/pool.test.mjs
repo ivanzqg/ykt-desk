@@ -257,3 +257,44 @@ test('authentication errors pause the pool in needs_attention instead of silentl
   await until(()=>f.pool.state.status==='finished');
   assert.ok(f.pool.state.items.every(i=>i.status==='completed'));
 });
+test('article tasks run alongside videos, close after load, and are not blocked by multi-video policy',async t=>{
+  const course={id:1,name:'课程'};
+  const tasks=[
+    {id:'1:1',leafId:1,name:'图文1',type:3,expired:false,status:'pending'},
+    {id:'1:2',leafId:2,name:'图文2',type:3,expired:false,status:'pending'},
+    {id:'1:3',leafId:3,name:'视频1',type:0,expired:false,status:'pending'},
+  ];
+  const lanes=[];let opened=0,policyCalls=0;
+  const bridge={
+    lanes:new Set(),
+    playbackPolicy:async()=>{policyCalls++;return {multiplePlayAllowed:false};},
+    createPlaybackLane:mode=>{
+      opened++;
+      const lane={
+        mode,leafId:null,done:false,closed:false,articleClosed:0,
+        progress:async()=>({completed:lane.done?1:0,rate:lane.done?1:0.2}),
+        navigateVideo:async(_c,task)=>{lane.leafId=task.leafId;},
+        navigateArticle:async(_c,task)=>{lane.leafId=task.leafId;},
+        articleState:async()=>({readyState:'complete',loaded:true}),
+        playerState:async()=>({exists:true,duration:100,currentTime:10,paused:false,ended:false,rate:1.5,muted:false,requiresForeground:false,visibilityState:'visible',focused:true}),
+        setSpeed:async()=>{},play:async()=>{},pause:async()=>{},focusPlayer:async()=>{},setMuted:async()=>{},
+        closePlayer:async()=>{lane.articleClosed++;},
+        close:async()=>{if(!lane.closed){lane.closed=true;opened--;}}
+      };
+      lanes.push(lane);bridge.lanes.add(lane);return lane;
+    },
+  };
+  let refreshes=0;
+  const pool=new PlaybackPool(bridge,id=>{const task=tasks.find(x=>x.id===id);return task?{course,task}:null;},()=>{},async()=>{refreshes++;},{timing:{pollMs:5,verifyMs:5,verifyAttempts:2,articleSettleMs:5}});
+  t.after(()=>pool.stop());
+  await pool.start(tasks.map(x=>x.id),1.5,{mode:'background',concurrency:2});
+  await until(()=>lanes.some(l=>l.leafId===3));
+  const videoLane=lanes.find(l=>l.leafId===3);
+  videoLane.done=true;
+  await until(()=>pool.state.status==='finished');
+  assert.equal(policyCalls,0);
+  assert.equal(opened,0);
+  assert.equal(refreshes,3);
+  assert.ok(pool.state.items.every(i=>i.status==='completed'));
+  assert.equal(lanes.filter(l=>l.articleClosed===1).length,2);
+});

@@ -1,11 +1,98 @@
 import { BrowserCore, loginUrl, validatePageUrl } from '../app/browser-core.mjs';
 
+export const TAB_GROUP_TITLE = '雨课堂学习台';
+export const TAB_GROUP_COLOR = 'green';
+
+export class TabGroupManager {
+  constructor(api = globalThis.chrome) {
+    this.api = api;
+    this.groupId = null;
+    this.loaded = false;
+    this.chain = Promise.resolve();
+  }
+  async restore() {
+    if (this.loaded) return this.groupId;
+    this.loaded = true;
+    try {
+      const {tabGroupId} = await this.api.storage.session.get('tabGroupId');
+      if (Number.isInteger(tabGroupId)) this.groupId = tabGroupId;
+    } catch {}
+    return this.groupId;
+  }
+  async persist(groupId) {
+    this.groupId = groupId;
+    await this.api.storage.session.set({tabGroupId:groupId}).catch(() => {});
+  }
+  async reset() {
+    await this.persist(null);
+  }
+  async existingGroup(windowId) {
+    await this.restore();
+    if (Number.isInteger(this.groupId)) {
+      if (typeof this.api.tabGroups?.get === 'function') {
+        try {
+          const group = await this.api.tabGroups.get(this.groupId);
+          if (group && (windowId === undefined || group.windowId === windowId)) return group;
+        } catch {
+          await this.persist(null);
+        }
+      } else {
+        return {id:this.groupId, windowId};
+      }
+    }
+    if (typeof this.api.tabGroups?.query === 'function') {
+      try {
+        const query = windowId === undefined ? {title:TAB_GROUP_TITLE} : {title:TAB_GROUP_TITLE, windowId};
+        const groups = await this.api.tabGroups.query(query);
+        if (groups?.[0]) {
+          await this.persist(groups[0].id);
+          return groups[0];
+        }
+      } catch {}
+    }
+    return null;
+  }
+  async targetWindowId() {
+    const group = await this.existingGroup();
+    return Number.isInteger(group?.windowId) ? group.windowId : undefined;
+  }
+  addTab(tab) {
+    const run = async () => {
+      if (!Number.isInteger(tab?.id) || typeof this.api.tabs?.group !== 'function') return null;
+      const existing = await this.existingGroup(tab.windowId);
+      let groupId = null;
+      if (existing) {
+        try {
+          groupId = await this.api.tabs.group({tabIds:tab.id, groupId:existing.id});
+        } catch {
+          if (this.groupId === existing.id) await this.persist(null);
+        }
+      }
+      if (!Number.isInteger(groupId)) {
+        const options = Number.isInteger(tab.windowId)
+          ? {tabIds:tab.id, createProperties:{windowId:tab.windowId}}
+          : {tabIds:tab.id};
+        groupId = await this.api.tabs.group(options);
+      }
+      await this.persist(groupId);
+      if (typeof this.api.tabGroups?.update === 'function') {
+        await this.api.tabGroups.update(groupId, {title:TAB_GROUP_TITLE, color:TAB_GROUP_COLOR}).catch(() => {});
+      }
+      return groupId;
+    };
+    const next = this.chain.catch(() => {}).then(run);
+    this.chain = next.catch(() => {});
+    return next;
+  }
+}
+
 // Chrome 118+ keeps an MV3 service worker alive while a debugger session is active.
 // All debug targets are tabs created by this extension; login tabs remain ordinary tabs.
 export class ChromeTransport {
-  constructor(api = globalThis.chrome, onLost = () => {}) {
+  constructor(api = globalThis.chrome, onLost = () => {}, groups = new TabGroupManager(api)) {
     this.api = api;
     this.onLost = onLost;
+    this.groups = groups;
     this.owned = new Map();
     this.attached = new Set();
     this.lostTabs = new Set();
@@ -29,10 +116,19 @@ export class ChromeTransport {
   }
   async create(url, background, muted = false) {
     validatePageUrl(url);
-    const tab = await this.api.tabs.create({url, active:!background});
+    const windowId = await this.groups?.targetWindowId().catch(() => undefined);
+    let tab;
+    try {
+      tab = await this.api.tabs.create(windowId === undefined ? {url, active:!background} : {url, active:!background, windowId});
+    } catch (error) {
+      if (windowId === undefined) throw error;
+      await this.groups?.reset();
+      tab = await this.api.tabs.create({url, active:!background});
+    }
     this.owned.set(tab.id, {tabId:tab.id, url});
     try {
       await this.save();
+      await this.groups?.addTab(tab).catch(() => {});
       await this.api.tabs.update(tab.id, {autoDiscardable:false, muted});
       await this.api.debugger.attach({tabId:tab.id}, '1.3');
       this.attached.add(tab.id);
@@ -85,10 +181,18 @@ export class ChromeTransport {
 }
 
 export class ExtensionBrowser extends BrowserCore {
+  constructor() {
+    super();
+    this.tabGroups = null;
+  }
+  ensureTabGroups() {
+    if (!this.tabGroups) this.tabGroups = new TabGroupManager(globalThis.chrome);
+    return this.tabGroups;
+  }
   get connected() { return this.cdp?.connected === true && this.cdp.attached.has(this.dataPage?.sessionId); }
   async connect(onLost = () => {}) {
     await this.close();
-    this.cdp = new ChromeTransport(globalThis.chrome, onLost);
+    this.cdp = new ChromeTransport(globalThis.chrome, onLost, this.ensureTabGroups());
     this.background = true;
     this.studentIds.clear();
     this.courseContexts.clear(); this.courseDetails.clear();
@@ -115,16 +219,25 @@ export class ExtensionBrowser extends BrowserCore {
     }
     await super.setMuted(muted);
   }
-  async openTask(url) { return chrome.tabs.create({url:validatePageUrl(url), active:true}); }
+  async openTask(url) {
+    const tab = await chrome.tabs.create({url:validatePageUrl(url), active:true});
+    await this.ensureTabGroups().addTab(tab).catch(() => {});
+    return tab;
+  }
+  async closePlayer() {
+    if (!this.playerPage) return;
+    const page = this.playerPage;
+    this.playerPage = null;
+    await this.cdp?.closeTab(page.sessionId).catch(() => {});
+  }
   async close() {
     for (const lane of this.lanes) await lane.close().catch(() => {});
     this.lanes.clear();
     await this.pause().catch(() => {});
-    if (this.playerPage) await this.cdp?.closeTab(this.playerPage.sessionId);
+    await this.closePlayer();
     if (this.ownsConnection) await this.cdp?.close();
     this.cdp = null;
     this.dataPage = null;
-    this.playerPage = null;
   }
 }
 

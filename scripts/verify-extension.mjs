@@ -39,6 +39,7 @@ for (const match of html.matchAll(/(?:src|href)="([^"]+)"/g)) assert.ok(files[ma
 const worker = text('service-worker.js');
 assert.ok(!/\b(?:from\s*['"]node:|require\s*\(|process\.|fetch\(['"]http:\/\/)/.test(worker), '插件后台包含 Node 或本地服务依赖');
 assert.ok(worker.includes('Emulation.setFocusEmulationEnabled') && worker.includes('debugger.attach'), '插件缺少浏览器控制');
+assert.ok(worker.includes('tabs.group') && worker.includes('tabGroups.update'), '插件缺少标签组归类逻辑');
 const sha256 = createHash('sha256').update(archive).digest('hex');
 assert.equal((await readFile(path.join(output, filename+'.sha256'), 'utf8')).split(' ')[0], sha256);
 const info = JSON.parse(await readFile(path.join(output, filename+'.build.json'), 'utf8'));

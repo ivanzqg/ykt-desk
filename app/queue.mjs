@@ -1,4 +1,4 @@
-import { SPEEDS } from './browser-core.mjs';
+import { SPEEDS, VIDEO_TYPE, ARTICLE_TYPE, isQueueableTaskType } from './browser-core.mjs';
 
 const wait = (ms, signal) => new Promise(resolve => {
   if (signal.aborted) return resolve();
@@ -13,11 +13,12 @@ export class PlaybackQueue {
   constructor(bridge, findTask, update, refresh, timing = {}) {
     this.bridge = bridge; this.findTask = findTask; this.update = update; this.refresh = refresh;
     this.pollMs = timing.pollMs || 2000; this.verifyMs = timing.verifyMs || 5000; this.verifyAttempts = timing.verifyAttempts || 6; this.loadAttempts = timing.loadAttempts || 30;
+    this.articleSettleMs = timing.articleSettleMs ?? 1000;
     this.autoRecover = timing.autoRecover ?? false;
     this.focusRecoverAttempts = timing.focusRecoverAttempts ?? 3;
     this.autoRetryLimit = timing.autoRetryLimit ?? 2;
     this.retryDelayMs = timing.retryDelayMs ?? this.pollMs;
-    this.state = { status:'idle', items:[], activeId:null, speed:1.5, muted:false, requiresForeground:null, message:'选择视频，开始学习', updatedAt:null };
+    this.state = { status:'idle', items:[], activeId:null, speed:1.5, muted:false, requiresForeground:null, message:'选择视频或图文，开始学习', updatedAt:null };
     this.runner = null; this.controller = null; this.resumePending = false;
   }
   emit() { this.state.updatedAt = new Date().toISOString(); this.update(); }
@@ -26,14 +27,14 @@ export class PlaybackQueue {
     if (!SPEEDS.includes(speed)) throw new Error('无效倍速');
     if (typeof muted !== 'boolean') throw new Error('无效的静音选项');
     const unique = [...new Set(ids)];
-    if (!unique.length || unique.length > 200) throw new Error('请选择 1–200 个视频');
+    if (!unique.length || unique.length > 200) throw new Error('请选择 1–200 个视频或图文任务');
     const items = unique.map(id => {
       const found = this.findTask(id);
-      if (!found || found.task.type !== 0) throw new Error('队列只能包含当前课程列表中的视频');
-      if (found.task.expired || found.task.status === 'completed') throw new Error('请选择未完成且未超时的视频');
-      return { id, courseId:found.course.id, name:found.task.name, courseName:found.course.name, status:'queued', position:0, duration:0, coverage:null, speed, muted, message:'' };
+      if (!found || !isQueueableTaskType(found.task.type)) throw new Error('队列只能包含当前课程列表中的视频或图文');
+      if (found.task.expired || found.task.status === 'completed') throw new Error('请选择未完成且未超时的视频或图文');
+      return { id, courseId:found.course.id, type:found.task.type, name:found.task.name, courseName:found.course.name, status:'queued', position:0, duration:0, coverage:null, speed, muted, message:'' };
     });
-    this.state = { status:'running', items, activeId:null, speed, muted, requiresForeground:null, message:'正在打开视频', updatedAt:null };
+    this.state = { status:'running', items, activeId:null, speed, muted, requiresForeground:null, message:items[0]?.type === ARTICLE_TYPE ? '正在打开图文' : '正在打开视频', updatedAt:null };
     this.bridge.muted = muted;
     this.resumePending = false;
     this.controller = new AbortController();
@@ -64,13 +65,16 @@ export class PlaybackQueue {
   }
   async setSpeed(speed) {
     if (!SPEEDS.includes(speed)) throw new Error('无效倍速');
-    if (this.state.activeId && ['running','paused'].includes(this.state.status)) await this.bridge.setSpeed(speed);
+    const active = this.state.items.find(i => i.id === this.state.activeId);
+    if (active && active.type === VIDEO_TYPE && ['running','paused'].includes(this.state.status)) await this.bridge.setSpeed(speed);
     this.state.speed = speed; this.emit();
   }
   async setMuted(muted) {
     if(typeof muted!=='boolean')throw new Error('无效的静音选项');
     this.state.muted=muted;
-    await this.bridge.setMuted(muted);
+    const active = this.state.items.find(i => i.id === this.state.activeId);
+    if (!active || active.type === VIDEO_TYPE) await this.bridge.setMuted(muted);
+    else this.bridge.muted = muted;
     for(const item of this.state.items)item.muted=muted;
     this.emit();
   }
@@ -130,6 +134,42 @@ export class PlaybackQueue {
     item.status = 'needs_attention'; item.message = message;
     this.state.status = 'needs_attention'; this.state.message = message; this.emit();
   }
+  async runArticle(signal, item, course, task) {
+    item.status = 'loading'; item.message = '正在打开图文页面'; this.state.message = item.message; this.emit();
+    await this.bridge.navigateArticle(course, task);
+    if (!await this.gate(signal, item)) return false;
+    let state = null;
+    if (typeof this.bridge.articleState === 'function') {
+      for (let n = 0; n < this.loadAttempts && !signal.aborted && !item.skipRequested; n++) {
+        if (!await this.gate(signal, item)) return false;
+        state = await this.bridge.articleState();
+        if (state?.attention) {
+          const error = new Error(state.attention);
+          error.recoverable = false;
+          error.modalAttention = true;
+          throw error;
+        }
+        if (state?.loaded) break;
+        await wait(this.pollMs, signal);
+      }
+      if (signal.aborted || item.skipRequested) return false;
+      if (!state?.loaded) {
+        const error = new Error('图文页面加载超时，请在雨课堂页检查登录或网络');
+        error.authFailure = false;
+        throw error;
+      }
+    }
+    if (this.articleSettleMs > 0) await wait(this.articleSettleMs, signal);
+    if (signal.aborted || item.skipRequested) return false;
+    if (!await this.gate(signal, item)) return false;
+    await this.bridge.closePlayer?.().catch(() => {});
+    item.status = 'completed';
+    item.coverage = 1;
+    item.message = '图文页面已加载完成';
+    this.state.message = item.message;
+    this.emit();
+    return true;
+  }
   async run(signal) {
     try {
       for (const item of this.state.items) {
@@ -140,6 +180,10 @@ export class PlaybackQueue {
           if (!await this.gate(signal,item)) break;
           try {
             const { course, task } = this.findTask(item.id);
+            if (task.type === ARTICLE_TYPE) {
+              if (await this.runArticle(signal, item, course, task)) finished = true;
+              continue;
+            }
             item.status = 'loading'; item.message = '正在加载播放器'; this.emit();
             const before = await this.bridge.progress(course,task);
             if (signal.aborted || item.skipRequested) break;
@@ -245,13 +289,13 @@ export class PlaybackQueue {
           } catch (error) {
             if (signal.aborted || item.skipRequested) break;
             reusePlayer = error.resumeInPlace === true;
-            await this.bridge.pause().catch(() => {});
+            if (item.type === VIDEO_TYPE) await this.bridge.pause().catch(() => {});
             const authFailure = error.authFailure !== false && isAuthFailure(error.message);
             if (this.autoRecover && !authFailure) {
               if (error.recoverable !== false && autoRetries < this.autoRetryLimit) {
                 autoRetries++;
                 item.status = 'loading';
-                item.message = `播放异常，自动重试（${autoRetries}/${this.autoRetryLimit}）：${error.message}`;
+                item.message = `${item.type === ARTICLE_TYPE ? '加载异常' : '播放异常'}，自动重试（${autoRetries}/${this.autoRetryLimit}）：${error.message}`;
                 this.state.status = 'running';
                 this.state.message = item.message;
                 this.emit();
@@ -270,16 +314,22 @@ export class PlaybackQueue {
             if (!await this.gate(signal,item)) break;
           }
         }
-        await this.bridge.pause().catch(() => {});
-        if (item.skipRequested) { item.status = 'skipped'; item.message = '已跳过'; this.emit(); }
+        if (item.type === VIDEO_TYPE) await this.bridge.pause().catch(() => {});
+        if (item.skipRequested) {
+          if (item.type === ARTICLE_TYPE) await this.bridge.closePlayer?.().catch(() => {});
+          item.status = 'skipped'; item.message = '已跳过'; this.emit();
+        }
         if (finished) await this.refresh(item.courseId).catch(() => {});
       }
     } finally {
       await this.bridge.pause().catch(() => {});
+      if (this.state.items.some(item => item.type === ARTICLE_TYPE && ['loading','needs_attention'].includes(item.status))) {
+        await this.bridge.closePlayer?.().catch(() => {});
+      }
       for (const item of this.state.items) if (['loading','playing','verifying','needs_attention','waiting_focus'].includes(item.status)) { item.status = 'stopped'; item.message = '已停止'; }
       this.state.activeId = null;
       this.state.status = signal.aborted ? 'stopped' : 'finished';
-      this.state.message = signal.aborted ? '已停止，视频已暂停' : '队列已结束'; this.emit();
+      this.state.message = signal.aborted ? '已停止，任务已暂停' : '队列已结束'; this.emit();
     }
   }
   complete(item, progress) { item.status = 'completed'; item.coverage = Number(progress.rate || 0); item.message = '服务器已确认完成'; this.emit(); }
