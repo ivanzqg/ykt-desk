@@ -41,3 +41,24 @@ test('HTML video is muted before play, can toggle without seeking, and keeps its
   assert.deepEqual(observations,[true,true]);
   await assert.rejects(bridge.setMuted('false'),/静音/);
 });
+test('setSpeed falls back to the highest supported speed within the target and ensureFocus matches mode',async()=>{
+  const calls=[];
+  const bridge=new BrowserCore();
+  bridge.cdp={connected:true,async call(method,params,sessionId){calls.push([method,params,sessionId]);return {};}};
+  bridge.playerPage={sessionId:9};
+  let rate=1;
+  bridge.playerState=async()=>({exists:true,availableSpeeds:[1,1.25],rate});
+  bridge.elementPoint=async()=>({x:10,y:10});
+  bridge.cdp.call=async(method,params,sessionId)=>{
+    calls.push([method,params,sessionId]);
+    if(method==='Input.dispatchMouseEvent'&&params.type==='mouseReleased')rate=1.25;
+    return {};
+  };
+  assert.equal(await bridge.setSpeed(2),1.25);
+  bridge.background=true;
+  await bridge.ensureFocus();
+  assert.ok(calls.some(c=>c[0]==='Emulation.setFocusEmulationEnabled'&&c[1].enabled===true&&c[2]===9));
+  bridge.background=false;
+  await bridge.ensureFocus();
+  assert.ok(calls.some(c=>c[0]==='Page.bringToFront'&&c[2]===9));
+});

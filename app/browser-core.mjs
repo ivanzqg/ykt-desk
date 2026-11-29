@@ -183,12 +183,18 @@ export class BrowserCore {
   async setSpeed(speed) {
     if (!SPEEDS.includes(speed)) throw new Error('请选择播放器支持的倍速');
     const state = await this.playerState();
-    if (!state.availableSpeeds?.includes(speed)) throw new Error(`此视频播放器不支持 ${speed}×，请改为可用倍速`);
-    if (state.rate === speed) return;
+    const available = (state.availableSpeeds || []).filter(n => SPEEDS.includes(n)).sort((a, b) => a - b);
+    let target = speed;
+    if (!available.includes(speed)) {
+      const fallback = available.filter(n => n <= speed).at(-1) ?? available[0];
+      if (!fallback) throw new Error(`此视频播放器不支持 ${speed}×，请改为可用倍速`);
+      target = fallback;
+    }
+    if (state.rate === target) return target;
     const menu = await this.elementPoint('.xt_video_player_speed');
     await this.cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',...menu},this.playerPage.sessionId);
     await new Promise(resolve => setTimeout(resolve,300));
-    const point = await this.elementPoint(`.xt_video_player_speed [data-speed="${speed}"]`);
+    const point = await this.elementPoint(`.xt_video_player_speed [data-speed="${target}"]`);
     await this.cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',...point},this.playerPage.sessionId);
     // The stock player enables its menu click after movement within the hovered item.
     const clickPoint={x:point.x+2,y:point.y};
@@ -196,7 +202,7 @@ export class BrowserCore {
     await this.cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...clickPoint},this.playerPage.sessionId);
     await this.cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...clickPoint},this.playerPage.sessionId);
     for (let n=0;n<10;n++) {
-      if ((await this.playerState()).rate === speed) return;
+      if ((await this.playerState()).rate === target) return target;
       await new Promise(resolve => setTimeout(resolve,200));
     }
     throw new Error('播放器未接受倍速设置，请在雨课堂页检查');
@@ -232,6 +238,14 @@ export class BrowserCore {
   async pause() {
     if (!this.playerPage || !this.connected) return;
     await this.evaluate(this.playerPage, `if (['https://tsinghua.yuketang.cn','https://pro.yuketang.cn'].includes(location.origin)) { const v=document.querySelector('video.xt_video_player')||document.querySelector('video'); if(v) v.pause(); }`);
+  }
+  async ensureFocus() {
+    if (!this.playerPage || !this.connected) return;
+    if (this.background) {
+      await this.cdp.call('Emulation.setFocusEmulationEnabled', { enabled: true }, this.playerPage.sessionId);
+      return;
+    }
+    await this.focusPlayer();
   }
   async focusPlayer() { if (this.playerPage) await this.cdp.call('Page.bringToFront', {}, this.playerPage.sessionId); }
   async openTask(url) { return this.newPage(validatePageUrl(url)); }

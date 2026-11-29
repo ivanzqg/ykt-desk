@@ -114,3 +114,48 @@ test('chapter metadata labels identically named assignments without losing todo 
   const merged=mergeCourse(c,{stats:{study_progress:0,unit_progress:{completed:0,total:2},unfinished:{total:1}},todos:[{leaf_id:2,name:'作业',type:6,is_expired:false}],chapters:{course_progress:[{id:5,section_leaf_list:[{name:'金融资产',leaf_list:[{id:2,name:'作业',leaf_type:6,progress:0},{id:3,name:'视频',leaf_type:0,progress:1}]}]}]}});
   assert.equal(merged.tasks[0].status,'pending');assert.equal(merged.tasks[0].section,'金融资产');assert.equal(merged.tasks[1].status,'completed');
 });
+test('autoRecover restores focus via ensureFocus and resumes native pauses in place',async()=>{
+  const f=fixture();
+  let focused=false,paused=false,focusCalls=0,plays=0,navigations=0,done=false,pos=10;
+  f.bridge.navigateVideo=async()=>{navigations++;};
+  f.bridge.ensureFocus=async()=>{focusCalls++;focused=true;};
+  f.bridge.play=async()=>{plays++;paused=false;};
+  f.bridge.pause=async()=>{paused=true;};
+  f.bridge.progress=async()=>({completed:done?1:0,rate:done?1:0.2});
+  f.bridge.playerState=async()=>{
+    if(plays===1&&!paused){paused=true;}
+    else if(plays>=2){pos+=1;done=true;}
+    return {exists:true,duration:100,currentTime:pos,ended:false,paused,rate:1.5,requiresForeground:true,visibilityState:'visible',focused};
+  };
+  const queue=new PlaybackQueue(f.bridge,id=>id===f.task.id?{course:f.course,task:f.task}:null,()=>{},async()=>{},{pollMs:5,verifyMs:5,verifyAttempts:2,loadAttempts:2,autoRecover:true,retryDelayMs:5});
+  await queue.start([f.task.id],1.5);
+  await until(()=>queue.state.status==='finished');
+  assert.equal(focusCalls,1);
+  assert.equal(navigations,1);
+  assert.ok(plays>=2);
+  assert.equal(queue.state.items[0].status,'completed');
+});
+test('autoRecover marks persistent errors or modal prompts as deferred without blocking',async()=>{
+  const f=fixture();
+  f.bridge.progress=async()=>({completed:0,rate:0.1});
+  f.bridge.playerState=async()=>({exists:true,duration:100,currentTime:10,ended:false,paused:false,rate:1.5,attention:'请完成滑块验证码'});
+  const queue=new PlaybackQueue(f.bridge,id=>id===f.task.id?{course:f.course,task:f.task}:null,()=>{},async()=>{},{pollMs:5,verifyMs:5,verifyAttempts:2,loadAttempts:2,autoRecover:true,retryDelayMs:5});
+  await queue.start([f.task.id],1.5);
+  await until(()=>queue.state.status==='finished');
+  assert.equal(queue.state.items[0].status,'deferred');
+  assert.match(queue.state.items[0].message,/验证码/);
+});
+test('autoRecover retries player load timeouts and defers instead of treating them as auth failures',async()=>{
+  const f=fixture();
+  let navigations=0;
+  f.bridge.navigateVideo=async()=>{navigations++;};
+  f.bridge.progress=async()=>({completed:0,rate:0});
+  f.bridge.playerState=async()=>({exists:false,duration:0});
+  const queue=new PlaybackQueue(f.bridge,id=>id===f.task.id?{course:f.course,task:f.task}:null,()=>{},async()=>{},{pollMs:5,verifyMs:5,verifyAttempts:2,loadAttempts:2,autoRecover:true,autoRetryLimit:1,retryDelayMs:5});
+  await queue.start([f.task.id],1.5);
+  await until(()=>queue.state.status==='finished');
+  assert.equal(navigations,2);
+  assert.equal(queue.state.items[0].status,'deferred');
+  assert.equal(queue.state.items[0].authFailure,undefined);
+  assert.match(queue.state.items[0].message,/播放器未就绪/);
+});

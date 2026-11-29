@@ -4,7 +4,7 @@ GitHub Actions 的发布产物为 Manifest V3 Chrome 插件 ZIP。插件包含�
 
 ## 安装
 
-1. 从 [GitHub Releases](https://github.com/ivanzqg/ykt-desk/releases) 下载 `YuketangStudyDesk-1.2.1-chrome.zip`。开发构建也可在 [GitHub Actions](https://github.com/ivanzqg/ykt-desk/actions/workflows/chrome-extension.yml) 的成功运行下载 `yuketang-chrome-*` artifact。
+1. 从 [GitHub Releases](https://github.com/ivanzqg/ykt-desk/releases) 下载 `YuketangStudyDesk-1.3.0-chrome.zip`。开发构建也可在 [GitHub Actions](https://github.com/ivanzqg/ykt-desk/actions/workflows/chrome-extension.yml) 的成功运行下载 `yuketang-chrome-*` artifact。
 2. 将插件 ZIP 解压到固定目录。目录中必须直接包含 `manifest.json`，不要选择 artifacts 外层目录。
 3. 使用 Chrome 118 或更高版本，打开 `chrome://extensions`，启用右上角“开发者模式”。
 4. 点击“加载已解压的扩展程序”，选择包含 `manifest.json` 的目录。
@@ -29,6 +29,8 @@ Chrome 必须保持运行，电脑必须保持唤醒。关闭 Chrome、系统睡
 
 1.2.1修复了1.2.0仅替换域名、仍使用学校课程列表的问题，官方版请求头改为 `xtbz: ykt`。单元测试覆盖原生列表、课程详情、待办与播放入口。当前可访问的旧调试Chrome会话在官方接口返回HTTP401，真实账号同步及完整视频观看还需用有效登录验证。详细接口依据见 [平台接口说明](platform-api.md)。
 
+1.3.0新增播放异常与焦点自动恢复：失焦时后台模式自动重发焦点仿真、前台模式自动切回播放页，不支持的倍速自动降级，偶发暂停/超时/卡顿自动重试；仍未恢复或遇到验证提示的任务自动释放并发槽位并移到队尾再试一轮，登录失效时暂停队列等待重新登录。
+
 静音同时作用于原视频元素和插件创建的视频标签，避免自动播放或播放器重载时发出声音。修改静音会应用到所有活动视频和后续任务，暂停/继续保留选择，停止后计划仍保存静音值。16路调度已通过单元测试；16段实际媒体解码及完整视频完成尚未压测，CPU、内存和带宽用量会随并发数增加。
 
 ## 权限与播放方式
@@ -47,7 +49,7 @@ Chrome 必须保持运行，电脑必须保持唤醒。关闭 Chrome、系统睡
 
 - `verify`：`npm ci`、语法检查、单元测试。
 - `package-extension`：`npm ci`、`npm run build:extension`、`npm run test:extension`，然后上传artifact。
-- `release`：推送与 `package.json` 版本一致的标签（例如 `v1.2.1`）时，在前面检查成功后，将ZIP、SHA-256、构建信息和安装说明上传到Release，并公开下载。普通分支构建不会发布Release。
+- `release`：推送与 `package.json` 版本一致的标签（例如 `v1.3.0`）时，在前面检查成功后，将ZIP、SHA-256、构建信息和安装说明上传到Release，并公开下载。普通分支构建不会发布Release。
 
 Actions artifacts保留30天，Release附件长期保留。发布只收集当前版本的4个指定文件，并核对版本、提交、文件长度及SHA-256。Release上的独立安装说明统一使用 `INSTALL.md`；首次发布的v1.2.1由GitHub命名为 `default.md`，内容同安装说明。Release上传全部附件后才从草稿公开，失败时可重跑同一个标签的workflow。旧EXE、课程缓存、浏览器配置和网络捕获不会上传。
 

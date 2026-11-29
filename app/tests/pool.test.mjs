@@ -153,3 +153,107 @@ test('pending append keeps a draining queue alive until new tasks are admitted',
   assert.notEqual(f.pool.state.status,'finished');release();await adding;
   await until(()=>f.lanes.length===2);assert.equal(f.lanes[1].leafId,2);
 });
+test('unrecovered item moves to the tail for one more round without blocking other videos',async t=>{
+  const f=fixture(3);t.after(()=>f.pool.stop());
+  const startedOrder=[];
+  let firstAttempts=0;
+  const origCreate=f.bridge.createPlaybackLane;
+  f.bridge.createPlaybackLane=mode=>{
+    const lane=origCreate(mode);
+    const origNav=lane.navigateVideo;
+    lane.navigateVideo=async(course,task)=>{
+      await origNav(course,task);
+      startedOrder.push(task.leafId);
+      if(task.leafId===1){firstAttempts++;}
+    };
+    const origState=lane.playerState;
+    lane.playerState=async()=>{
+      if(lane.leafId===1&&firstAttempts===1)return {exists:true,duration:100,currentTime:0,paused:false,ended:false,rate:1.5,attention:'请完成滑块验证码'};
+      const st=await origState();
+      if(lane.leafId!==1||firstAttempts>=2)lane.done=true;
+      return st;
+    };
+    return lane;
+  };
+  await f.pool.start(f.tasks.map(task=>task.id),1.5,{mode:'background',concurrency:1});
+  await until(()=>f.pool.state.status==='finished');
+  assert.deepEqual(startedOrder,[1,2,3,1]);
+  assert.ok(f.pool.state.items.every(i=>i.status==='completed'));
+  assert.equal(f.pool.state.items.at(-1).id,f.tasks[0].id);
+  assert.equal(f.pool.state.items.at(-1).requeued,1);
+});
+test('item that still fails after its tail retry round ends as failed instead of looping forever',async t=>{
+  const f=fixture(2);t.after(()=>f.pool.stop());
+  let attemptsForFirst=0;
+  const origCreate=f.bridge.createPlaybackLane;
+  f.bridge.createPlaybackLane=mode=>{
+    const lane=origCreate(mode);
+    const origNav=lane.navigateVideo;
+    lane.navigateVideo=async(course,task)=>{
+      await origNav(course,task);
+      if(task.leafId===1)attemptsForFirst++;
+    };
+    const origState=lane.playerState;
+    lane.playerState=async()=>{
+      if(lane.leafId===1)return {exists:true,duration:100,currentTime:0,paused:false,ended:false,rate:1.5,attention:'请完成身份验证'};
+      lane.done=true;
+      return origState();
+    };
+    return lane;
+  };
+  await f.pool.start(f.tasks.map(task=>task.id),1.5,{mode:'background',concurrency:1});
+  await until(()=>f.pool.state.status==='finished');
+  assert.equal(attemptsForFirst,2);
+  const firstItem=f.pool.state.items.find(i=>i.id===f.tasks[0].id);
+  const secondItem=f.pool.state.items.find(i=>i.id===f.tasks[1].id);
+  assert.equal(secondItem.status,'completed');
+  assert.equal(firstItem.status,'failed');
+  assert.match(firstItem.message,/自动重播一轮仍未恢复/);
+});
+test('foreground mode automatically focuses the player when focus is lost and completes',async t=>{
+  const f=fixture(1);t.after(()=>f.pool.stop());
+  let focused=false,focusCalls=0;
+  const origCreate=f.bridge.createPlaybackLane;
+  f.bridge.createPlaybackLane=mode=>{
+    const lane=origCreate(mode);
+    lane.ensureFocus=async()=>{focusCalls++;focused=true;};
+    const origState=lane.playerState;
+    lane.playerState=async()=>{
+      const st=await origState();
+      if(focused)lane.done=true;
+      return {...st,requiresForeground:true,visibilityState:'visible',focused};
+    };
+    return lane;
+  };
+  await f.pool.start([f.tasks[0].id],1.5,{mode:'foreground',concurrency:1});
+  await until(()=>f.pool.state.status==='finished');
+  assert.equal(focusCalls,1);
+  assert.equal(f.pool.state.items[0].status,'completed');
+});
+test('authentication errors pause the pool in needs_attention instead of silently failing tasks',async t=>{
+  const f=fixture(2);t.after(()=>f.pool.stop());
+  let authed=false;
+  const origCreate=f.bridge.createPlaybackLane;
+  f.bridge.createPlaybackLane=mode=>{
+    const lane=origCreate(mode);
+    const origProgress=lane.progress;
+    lane.progress=async()=>{
+      if(!authed&&lane.leafId===1)throw new Error('校园版请求失败（HTTP 401）：请在同一 Chrome 配置中登录后重新连接');
+      return origProgress();
+    };
+    const origState=lane.playerState;
+    lane.playerState=async()=>{
+      const st=await origState();
+      if(authed)lane.done=true;
+      return st;
+    };
+    return lane;
+  };
+  await f.pool.start(f.tasks.map(task=>task.id),1.5,{mode:'background',concurrency:2});
+  await until(()=>f.pool.state.status==='needs_attention');
+  assert.match(f.pool.state.message,/登录或权限失效/);
+  authed=true;
+  f.pool.resume();
+  await until(()=>f.pool.state.status==='finished');
+  assert.ok(f.pool.state.items.every(i=>i.status==='completed'));
+});

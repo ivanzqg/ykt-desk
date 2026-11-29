@@ -93,6 +93,7 @@ jobs:
                   `下载 **${filename}**，解压后在 Chrome 的扩展管理页面加载。`,
                   '',
                   '- 支持校园版与雨课堂版、多选排队、最多16个视频并发和静音播放。',
+                  '- 支持自动恢复焦点与播放异常，未恢复任务自动移到队尾再试一轮，避免阻塞队列。',
                   '- 附件包含插件ZIP、SHA-256、构建信息和安装说明。',
                   '',
                   `[安装和升级说明](https://github.com/${repo.owner}/${repo.repo}/blob/${tag}/docs/chrome-extension.md)`,

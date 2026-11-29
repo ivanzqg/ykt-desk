@@ -7,11 +7,16 @@ const wait = (ms, signal) => new Promise(resolve => {
 });
 export function isServerCompleted(progress) { return progress?.completed === true || Number(progress?.completed) === 1; }
 export function needsForeground(video) { return video?.requiresForeground === true && (video.visibilityState !== 'visible' || video.focused !== true); }
+export function isAuthFailure(message) { return /登录|HTTP 401|HTTP 403|访问权限/.test(String(message || '')); }
 
 export class PlaybackQueue {
   constructor(bridge, findTask, update, refresh, timing = {}) {
     this.bridge = bridge; this.findTask = findTask; this.update = update; this.refresh = refresh;
     this.pollMs = timing.pollMs || 2000; this.verifyMs = timing.verifyMs || 5000; this.verifyAttempts = timing.verifyAttempts || 6; this.loadAttempts = timing.loadAttempts || 30;
+    this.autoRecover = timing.autoRecover ?? false;
+    this.focusRecoverAttempts = timing.focusRecoverAttempts ?? 3;
+    this.autoRetryLimit = timing.autoRetryLimit ?? 2;
+    this.retryDelayMs = timing.retryDelayMs ?? this.pollMs;
     this.state = { status:'idle', items:[], activeId:null, speed:1.5, muted:false, requiresForeground:null, message:'选择视频，开始学习', updatedAt:null };
     this.runner = null; this.controller = null; this.resumePending = false;
   }
@@ -76,11 +81,18 @@ export class PlaybackQueue {
     return !signal.aborted && !item.skipRequested;
   }
   async waitForForeground(signal,item) {
+    let focusRetries = 0;
     while (!signal.aborted && !item.skipRequested) {
       if (!await this.gate(signal,item)) return false;
       const video = await this.bridge.playerState();
       if (signal.aborted || item.skipRequested) return false;
-      if (video.attention || video.error) throw new Error(video.attention || video.error);
+      if (video.attention) {
+        const error = new Error(video.attention);
+        error.recoverable = false;
+        error.modalAttention = true;
+        throw error;
+      }
+      if (video.error) throw new Error(video.error);
       this.state.requiresForeground = video.requiresForeground ?? null;
       if (!needsForeground(video)) {
         if (this.state.status === 'waiting_focus') {
@@ -88,6 +100,19 @@ export class PlaybackQueue {
           item.message = '播放页已回到前台，从原位置继续'; this.state.message = item.message; this.emit();
         }
         return true;
+      }
+      if (this.autoRecover) {
+        if (focusRetries < this.focusRecoverAttempts) {
+          focusRetries++;
+          await (this.bridge.ensureFocus ? this.bridge.ensureFocus() : this.bridge.focusPlayer?.())?.catch(() => {});
+          if (signal.aborted || item.skipRequested) return false;
+          await wait(Math.min(this.pollMs, 500), signal);
+          continue;
+        }
+        const error = new Error('自动恢复播放页焦点未成功');
+        error.recoverable = false;
+        error.deferReason = 'focus';
+        throw error;
       }
       if (this.state.status !== 'waiting_focus') {
         await this.bridge.pause();
@@ -110,7 +135,7 @@ export class PlaybackQueue {
       for (const item of this.state.items) {
         if (signal.aborted) break;
         this.state.activeId = item.id;
-        let finished = false, reusePlayer = false;
+        let finished = false, reusePlayer = false, autoRetries = 0;
         while (!finished && !signal.aborted && !item.skipRequested) {
           if (!await this.gate(signal,item)) break;
           try {
@@ -126,34 +151,54 @@ export class PlaybackQueue {
             for (let n = 0; n < this.loadAttempts && !signal.aborted; n++) {
               if (!await this.gate(signal,item)) break;
               ready = await this.bridge.playerState();
-              if (ready.attention) throw new Error(ready.attention);
+              if (ready.attention) {
+                const error = new Error(ready.attention);
+                error.recoverable = false;
+                error.modalAttention = true;
+                throw error;
+              }
               if (ready.error) throw new Error(ready.error);
               if (ready.exists && ready.duration > 0) break;
               await wait(this.pollMs,signal);
             }
             if (signal.aborted || item.skipRequested) break;
-            if (!ready?.duration) throw new Error('播放器未就绪，请在雨课堂页检查登录或网络');
+            if (!ready?.duration) {
+              const error = new Error('播放器未就绪，请在雨课堂页检查登录或网络');
+              error.authFailure = false;
+              throw error;
+            }
             this.state.requiresForeground = ready.requiresForeground ?? null; this.emit();
             if (!await this.waitForForeground(signal,item)) break;
-            await this.bridge.setSpeed(this.state.speed);
+            const appliedSpeed = await this.bridge.setSpeed(this.state.speed);
+            if (Number.isFinite(appliedSpeed)) item.speed = appliedSpeed;
             if (!await this.gate(signal,item)) break;
             await this.bridge.play();
-            let lastPosition = -1, stalled = 0, checks = 0, failures = 0;
+            let lastPosition = -1, stalled = 0, checks = 0, failures = 0, advanced = false;
             while (!signal.aborted && !item.skipRequested) {
               const wasPaused = this.state.status === 'paused';
               if (!await this.gate(signal,item)) break;
               if (wasPaused || this.resumePending) {
                 this.resumePending = false;
                 if (!await this.waitForForeground(signal,item)) break;
-                await this.bridge.setSpeed(this.state.speed); await this.bridge.play(); stalled = 0;
+                const applied = await this.bridge.setSpeed(this.state.speed);
+                if (Number.isFinite(applied)) item.speed = applied;
+                await this.bridge.play(); stalled = 0;
               }
               const video = await this.bridge.playerState();
               if (signal.aborted || item.skipRequested) break;
-              if (video.attention || video.error) throw new Error(video.attention || video.error);
+              if (video.attention) {
+                const error = new Error(video.attention);
+                error.recoverable = false;
+                error.modalAttention = true;
+                throw error;
+              }
+              if (video.error) throw new Error(video.error);
               if (!video.exists) throw new Error('播放器已关闭或离开视频页');
               if (!video.ended && needsForeground(video)) {
                 if (!await this.waitForForeground(signal,item)) break;
-                await this.bridge.setSpeed(this.state.speed); await this.bridge.play(); stalled = 0;
+                const applied = await this.bridge.setSpeed(this.state.speed);
+                if (Number.isFinite(applied)) item.speed = applied;
+                await this.bridge.play(); stalled = 0;
                 continue;
               }
               item.position = video.currentTime; item.duration = video.duration; item.speed = video.rate;
@@ -169,6 +214,7 @@ export class PlaybackQueue {
                 } catch (error) { if (++failures >= 3) throw error; }
               }
               if (video.ended) {
+                await this.bridge.pause().catch(() => {});
                 let verified = false;
                 for (let n = 0; n < this.verifyAttempts && !signal.aborted && !item.skipRequested; n++) {
                   if (!await this.gate(signal,item)) break;
@@ -188,6 +234,9 @@ export class PlaybackQueue {
                 error.resumeInPlace = true;
                 throw error;
               }
+              if (lastPosition >= 0 && video.currentTime > lastPosition + 0.05) {
+                if (!advanced) { advanced = true; autoRetries = 0; }
+              }
               stalled = video.currentTime <= lastPosition + 0.05 ? stalled + 1 : 0;
               lastPosition = video.currentTime;
               if (stalled * this.pollMs >= 60000) throw new Error('视频一分钟没有推进，请检查网络或页面提示');
@@ -197,6 +246,26 @@ export class PlaybackQueue {
             if (signal.aborted || item.skipRequested) break;
             reusePlayer = error.resumeInPlace === true;
             await this.bridge.pause().catch(() => {});
+            const authFailure = error.authFailure !== false && isAuthFailure(error.message);
+            if (this.autoRecover && !authFailure) {
+              if (error.recoverable !== false && autoRetries < this.autoRetryLimit) {
+                autoRetries++;
+                item.status = 'loading';
+                item.message = `播放异常，自动重试（${autoRetries}/${this.autoRetryLimit}）：${error.message}`;
+                this.state.status = 'running';
+                this.state.message = item.message;
+                this.emit();
+                await wait(this.retryDelayMs, signal);
+                continue;
+              }
+              item.status = 'deferred';
+              item.message = error.message;
+              this.state.status = 'running';
+              this.state.message = error.message;
+              this.emit();
+              break;
+            }
+            if (authFailure) item.authFailure = true;
             this.attention(item,error.message);
             if (!await this.gate(signal,item)) break;
           }
